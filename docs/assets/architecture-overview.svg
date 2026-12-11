@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 370" width="980" height="370" role="img" aria-label="hyper-search-plus Architecture Overview">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#161b22"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#409cff"/>
+    </marker>
+  </defs>
+  <rect width="980" height="370" rx="14" fill="url(#bg)"/>
+  <text x="36" y="42" fill="#f0f6fc" font-family="system-ui, -apple-system, sans-serif" font-size="20" font-weight="700">hyper-search-plus — Unified HyperOS Quick Search Box Suite</text>
+  <text x="36" y="64" fill="#8b949e" font-family="system-ui, -apple-system, sans-serif" font-size="12">Module 1: Google Search + Local H5 Blocker · Module 2: Local Spotlight + Prefix-First Ranker · HyperOS Light/Dark UI</text>
+
+  <rect x="36" y="96" width="276" height="212" rx="12" fill="#161b22" stroke="#409cff" stroke-width="1.5"/>
+  <text x="54" y="124" fill="#409cff" font-family="system-ui, sans-serif" font-size="14" font-weight="700">1. Google Search Module</text>
+  <text x="54" y="148" fill="#c9d1d9" font-family="monospace" font-size="11">GoogleSearchHook.java</text>
+  <text x="54" y="172" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• Inject &amp; lock "google" engine</text>
+  <text x="54" y="192" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• Dirty guard (0 hot-loop writes)</text>
+  <text x="54" y="212" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• Route submit → default browser</text>
+  <text x="54" y="232" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• Block /searchapi/gsSugword</text>
+  <text x="54" y="266" fill="#30d158" font-family="system-ui, sans-serif" font-size="11">✓ 3 independent runtime toggles</text>
+
+  <line x1="312" y1="202" x2="350" y2="202" stroke="#409cff" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <rect x="356" y="96" width="280" height="212" rx="12" fill="#161b22" stroke="#5856d6" stroke-width="1.5"/>
+  <text x="374" y="124" fill="#a29bfe" font-family="system-ui, sans-serif" font-size="14" font-weight="700">2. Local Spotlight &amp; Ranker</text>
+  <text x="374" y="148" fill="#c9d1d9" font-family="monospace" font-size="11">SmartScoreEngine + Context</text>
+  <text x="374" y="172" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• 14-day recency + freq + slot</text>
+  <text x="374" y="192" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• Zero-GPS Wi-Fi / passive grid</text>
+  <text x="374" y="212" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• Kill cloud rec ads &amp; mini-games</text>
+  <text x="374" y="232" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• 6 hard tiers: prefix &gt; substring</text>
+  <text x="374" y="266" fill="#30d158" font-family="system-ui, sans-serif" font-size="11">✓ Pure Java · 6 JVM unit tests</text>
+
+  <line x1="636" y1="202" x2="674" y2="202" stroke="#409cff" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <rect x="680" y="96" width="264" height="212" rx="12" fill="#161b22" stroke="#30d158" stroke-width="1.5"/>
+  <text x="698" y="124" fill="#30d158" font-family="system-ui, sans-serif" font-size="14" font-weight="700">3. HyperOS-Style Config UI</text>
+  <text x="698" y="148" fill="#c9d1d9" font-family="monospace" font-size="11">HyperUi + ConfigActivity</text>
+  <text x="698" y="172" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• System / Light / Dark themes</text>
+  <text x="698" y="192" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• Grouped cards + inset dividers</text>
+  <text x="698" y="212" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• 4-dim weight &amp; blacklist editor</text>
+  <text x="698" y="232" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• Top-12 scores + rerank traces</text>
+  <text x="698" y="266" fill="#409cff" font-family="system-ui, sans-serif" font-size="11">✓ Single scope: quicksearchbox</text>
+
+  <text x="36" y="344" fill="#6e7681" font-family="system-ui, sans-serif" font-size="11">Synthetic diagram · Apache-2.0 · Zero network permissions · Zero plaintext query logging.</text>
+</svg>

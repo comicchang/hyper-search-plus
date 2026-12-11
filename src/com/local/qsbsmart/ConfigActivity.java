@@ -1,0 +1,355 @@
+package com.local.qsbsmart;
+
+import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.os.Build;
+import android.os.Bundle;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/**
+ * HyperSearchPlus 模块化配置界面（参考 Leekin2/XApps / HyperOS Miuix 风格）：
+ * - 支持 跟随系统 / 浅色 / 深色 三态主题切换；
+ * - 模块 1：Google 网页搜索 + 默认浏览器直达 + 本地屏蔽 H5 云联想；
+ * - 模块 2：去云推本地 Spotlight 推荐 + 6 级前缀优先重排 + 4 维权重 + 黑名单；
+ * - 诊断面板：实时 Top-12 打分、搜索重排轨迹与云联想拦截计数。
+ */
+public class ConfigActivity extends Activity {
+
+    private HyperUi ui;
+    private TextView mStatusBadge;
+    private TextView mStatusBody;
+    private Switch mSwGoogleEngine;
+    private Switch mSwGoogleBrowser;
+    private Switch mSwBlockH5Suggest;
+    private Switch mSwRec;
+    private Switch mSwAds;
+    private Switch mSwRank;
+    private Switch mSwNotify;
+    private EditText mEtRecency;
+    private EditText mEtFreq;
+    private EditText mEtSlot;
+    private EditText mEtLoc;
+    private EditText mEtBlacklist;
+    private TextView mRecPreview;
+    private TextView mTraceView;
+    private boolean mRegistered = false;
+
+    private final BroadcastReceiver mReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent != null && MainHook.ACTION_STATE_RESULT.equals(intent.getAction())) {
+                renderState(intent);
+            }
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        ui = HyperUi.of(this);
+        ui.applyWindow(this);
+        buildUi();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!mRegistered) {
+            IntentFilter f = new IntentFilter(MainHook.ACTION_STATE_RESULT);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(mReceiver, f, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(mReceiver, f);
+            }
+            mRegistered = true;
+        }
+        sendQsbAction(MainHook.ACTION_QUERY_STATE);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (mRegistered) {
+            unregisterReceiver(mReceiver);
+            mRegistered = false;
+        }
+    }
+
+    private void buildUi() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(ui.bg);
+        page.setPadding(ui.dp(16), ui.dp(20), ui.dp(16), ui.dp(28));
+
+        // HyperOS 大标题页眉 + 主题切换 + 状态胶囊
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        titleCol.addView(ui.text("全局搜索增强", 26, ui.text, true));
+        TextView sub = ui.text("HyperSearchPlus · Google 搜索 + 本地 Spotlight", 12, ui.muted, false);
+        sub.setPadding(0, ui.dp(3), 0, 0);
+        titleCol.addView(sub);
+        header.addView(titleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView themeBtn = ui.pill("主题：" + HyperUi.themeModeLabel(this), ui.surface, ui.text);
+        themeBtn.setOnClickListener(v -> {
+            HyperUi.cycleThemeMode(this);
+            recreate();
+        });
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tlp.rightMargin = ui.dp(6);
+        header.addView(themeBtn, tlp);
+
+        mStatusBadge = ui.pill("连接中", ui.surface, ui.muted);
+        header.addView(mStatusBadge);
+        page.addView(header, ui.lpMatchWrap(0, 12));
+
+        // 卡片 0：运行状态与 3 步引导
+        LinearLayout statusCard = ui.card();
+        statusCard.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
+        mStatusBody = ui.text("正在连接全局搜索进程（com.android.quicksearchbox）…", 13, ui.text, false);
+        mStatusBody.setLineSpacing(ui.dp(2), 1f);
+        statusCard.addView(mStatusBody, ui.lpMatchWrap(0, 8));
+        TextView guide = ui.text(
+                "3 步上手：1. Vector 勾选作用域「搜索」  2. 授予 UsageStats 权限一次  3. 强停「搜索」生效",
+                11, ui.muted, false);
+        guide.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
+        guide.setBackground(ui.rounded(ui.surface, 0, 10));
+        statusCard.addView(guide);
+        page.addView(statusCard);
+
+        // 分组 1：Google 网页搜索与联想拦截（独立模块化开关）
+        page.addView(ui.sectionHeader("Google 网页搜索与联想拦截"));
+        LinearLayout googleCard = ui.card();
+        mSwGoogleEngine = new Switch(this);
+        mSwGoogleEngine.setChecked(true);
+        googleCard.addView(ui.switchRow("G", ui.accent,
+                "默认切换为 Google 搜索引擎",
+                "自动注入并锁定 Google，内置防写盘守卫", mSwGoogleEngine));
+        googleCard.addView(ui.divider());
+
+        mSwGoogleBrowser = new Switch(this);
+        mSwGoogleBrowser.setChecked(true);
+        googleCard.addView(ui.switchRow("↗", 0xFF34C759,
+                "用系统默认浏览器打开搜索结果",
+                "兼容新版全局搜索，拒绝强制跳内置浏览器", mSwGoogleBrowser));
+        googleCard.addView(ui.divider());
+
+        mSwBlockH5Suggest = new Switch(this);
+        mSwBlockH5Suggest.setChecked(true);
+        googleCard.addView(ui.switchRow("⊘", 0xFFFF9500,
+                "本地屏蔽 H5 云端热词联想",
+                "拦截 /searchapi/gsSugword，不上传搜索词", mSwBlockH5Suggest));
+        page.addView(googleCard);
+
+        // 分组 2：本地智能推荐与前缀优先
+        page.addView(ui.sectionHeader("本地 Spotlight 推荐与搜索排序"));
+        LinearLayout smartCard = ui.card();
+        mSwRec = new Switch(this);
+        mSwRec.setChecked(true);
+        smartCard.addView(ui.switchRow("★", 0xFF5856D6,
+                "本地多维智能推荐",
+                "按近 14 天频次、时段与 Wi-Fi 场景替代云端推荐", mSwRec));
+        smartCard.addView(ui.divider());
+
+        mSwAds = new Switch(this);
+        mSwAds.setChecked(true);
+        smartCard.addView(ui.switchRow("✕", ui.red,
+                "干掉推荐栏广告与小游戏",
+                "拦截云端下载推广位和内置小游戏插槽", mSwAds));
+        smartCard.addView(ui.divider());
+
+        mSwRank = new Switch(this);
+        mSwRank.setChecked(true);
+        smartCard.addView(ui.switchRow("↑", 0xFF06B6D4,
+                "搜索结果严格前缀优先",
+                "6 级硬分层：如搜 in 时 Ingress 永远排在 Gemini 前", mSwRank));
+        smartCard.addView(ui.divider());
+
+        mSwNotify = new Switch(this);
+        mSwNotify.setChecked(true);
+        smartCard.addView(ui.switchRow("🔕", 0xFF8E8E93,
+                "关闭未读通知强行置顶",
+                "防止偶发通知把高频常用 App 顶出前排", mSwNotify));
+        page.addView(smartCard);
+
+        // 分组 3：权重与黑名单
+        page.addView(ui.sectionHeader("推荐权重与黑名单"));
+        LinearLayout tuneCard = ui.card();
+        tuneCard.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
+        LinearLayout wRow = new LinearLayout(this);
+        wRow.setOrientation(LinearLayout.HORIZONTAL);
+        mEtRecency = addWeightCol(wRow, "最近", "35", true);
+        mEtFreq = addWeightCol(wRow, "频次", "20", true);
+        mEtSlot = addWeightCol(wRow, "时段", "25", true);
+        mEtLoc = addWeightCol(wRow, "位置", "20", false);
+        tuneCard.addView(wRow, ui.lpMatchWrap(0, 12));
+
+        tuneCard.addView(ui.text("推荐栏黑名单包名（逗号或换行分隔）", 12, ui.muted, false), ui.lpMatchWrap(0, 6));
+        mEtBlacklist = new EditText(this);
+        mEtBlacklist.setHint("例如：com.example.rareapp");
+        mEtBlacklist.setHintTextColor(ui.muted);
+        mEtBlacklist.setTextColor(ui.text);
+        mEtBlacklist.setTextSize(13);
+        mEtBlacklist.setMinLines(2);
+        mEtBlacklist.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        mEtBlacklist.setBackground(ui.rounded(ui.surface, 0, 12));
+        tuneCard.addView(mEtBlacklist, ui.lpMatchWrap(0, 14));
+
+        TextView saveBtn = ui.primaryButton("保存并立即生效");
+        saveBtn.setOnClickListener(v -> saveConfig());
+        tuneCard.addView(saveBtn, ui.lpMatchWrap(0, 8));
+
+        LinearLayout opRow = new LinearLayout(this);
+        opRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView syncBtn = ui.secondaryButton("立即重算推荐");
+        syncBtn.setOnClickListener(v -> {
+            sendQsbAction(MainHook.ACTION_FORCE_SYNC);
+            Toast.makeText(this, "已触发重新同步与打分", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams op1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        op1.rightMargin = ui.dp(8);
+        opRow.addView(syncBtn, op1);
+
+        TextView clearBtn = ui.secondaryButton("清空历史样本");
+        clearBtn.setOnClickListener(v -> {
+            sendQsbAction(MainHook.ACTION_CLEAR_DATA);
+            Toast.makeText(this, "已清空本地样本并重新同步", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams op2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        op2.leftMargin = ui.dp(8);
+        opRow.addView(clearBtn, op2);
+        tuneCard.addView(opRow);
+        page.addView(tuneCard);
+
+        // 分组 4：实时诊断面板
+        page.addView(ui.sectionHeader("实时诊断（Top-12 推荐与重排轨迹）"));
+        LinearLayout diagCard = ui.card();
+        diagCard.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
+        diagCard.addView(ui.text("当前 Top-12 推荐打分", 13, ui.text, true), ui.lpMatchWrap(0, 6));
+        mRecPreview = ui.text("(等待读取…)", 11, ui.text, false);
+        mRecPreview.setTypeface(Typeface.MONOSPACE);
+        mRecPreview.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        mRecPreview.setBackground(ui.rounded(ui.surface, 0, 12));
+        diagCard.addView(mRecPreview, ui.lpMatchWrap(0, 12));
+
+        diagCard.addView(ui.text("最近本地搜索重排记录", 13, ui.text, true), ui.lpMatchWrap(0, 6));
+        mTraceView = ui.text("(暂无搜索记录)", 11, ui.text, false);
+        mTraceView.setTypeface(Typeface.MONOSPACE);
+        mTraceView.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        mTraceView.setBackground(ui.rounded(ui.surface, 0, 12));
+        diagCard.addView(mTraceView);
+        page.addView(diagCard);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(ui.bg);
+        scroll.addView(page);
+        setContentView(scroll);
+    }
+
+    private EditText addWeightCol(LinearLayout row, String label, String def, boolean gap) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView lb = ui.text(label, 12, ui.muted, false);
+        lb.setGravity(Gravity.CENTER);
+        col.addView(lb, ui.lpMatchWrap(0, 4));
+        EditText et = new EditText(this);
+        et.setInputType(InputType.TYPE_CLASS_NUMBER);
+        et.setGravity(Gravity.CENTER);
+        et.setText(def);
+        et.setTextColor(ui.text);
+        et.setTextSize(14);
+        et.setSingleLine(true);
+        et.setPadding(ui.dp(6), ui.dp(8), ui.dp(6), ui.dp(8));
+        et.setBackground(ui.rounded(ui.surface, 0, 10));
+        col.addView(et);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        if (gap) lp.rightMargin = ui.dp(8);
+        row.addView(col, lp);
+        return et;
+    }
+
+    private void renderState(Intent i) {
+        boolean usageOk = i.getBooleanExtra("usage_ok", false);
+        int totalEvents = i.getIntExtra("total_events", 0);
+        int locEvents = i.getIntExtra("loc_events", 0);
+        int blockedH5 = i.getIntExtra("google_blocked_count", 0);
+        String curLoc = i.getStringExtra("cur_loc");
+        String curSlot = i.getStringExtra("cur_time_slot");
+
+        mStatusBadge.setText(usageOk ? "运行中" : "缺权限");
+        mStatusBadge.setTextColor(Color.WHITE);
+        mStatusBadge.setBackground(ui.rounded(usageOk ? ui.green : ui.amber, 0, 999));
+
+        mStatusBody.setText("使用统计权限：" + (usageOk ? "已就绪" : "未授权（请授予 GET_USAGE_STATS）")
+                + "\n本地样本：" + totalEvents + " 条（含场景 " + locEvents + " 条） · 已拦云联想 " + blockedH5 + " 次"
+                + "\n当前场景：" + (curSlot != null ? curSlot : "-") + " · " + (curLoc != null ? curLoc : "-"));
+
+        mSwGoogleEngine.setChecked(i.getBooleanExtra(MainHook.KEY_ENABLE_GOOGLE_ENGINE, true));
+        mSwGoogleBrowser.setChecked(i.getBooleanExtra(MainHook.KEY_ENABLE_GOOGLE_BROWSER, true));
+        mSwBlockH5Suggest.setChecked(i.getBooleanExtra(MainHook.KEY_BLOCK_H5_SUGGEST, true));
+        mSwRec.setChecked(i.getBooleanExtra(MainHook.KEY_ENABLE_REC, true));
+        mSwAds.setChecked(i.getBooleanExtra(MainHook.KEY_BLOCK_ADS, true));
+        mSwRank.setChecked(i.getBooleanExtra(MainHook.KEY_ENABLE_RANK, true));
+        mSwNotify.setChecked(i.getBooleanExtra(MainHook.KEY_BLOCK_NOTIFY_PIN, true));
+        mEtRecency.setText(String.valueOf(i.getIntExtra(MainHook.KEY_W_RECENCY, 35)));
+        mEtFreq.setText(String.valueOf(i.getIntExtra(MainHook.KEY_W_FREQ, 20)));
+        mEtSlot.setText(String.valueOf(i.getIntExtra(MainHook.KEY_W_SLOT, 25)));
+        mEtLoc.setText(String.valueOf(i.getIntExtra(MainHook.KEY_W_LOC, 20)));
+        String bl = i.getStringExtra(MainHook.KEY_BLACKLIST);
+        mEtBlacklist.setText(bl != null ? bl : "");
+        String rec = i.getStringExtra("rec_preview");
+        if (rec != null) mRecPreview.setText(rec);
+        String tr = i.getStringExtra("search_traces");
+        if (tr != null) mTraceView.setText(tr);
+    }
+
+    private void saveConfig() {
+        Intent i = new Intent(MainHook.ACTION_UPDATE_CONFIG);
+        i.setPackage(MainHook.PKG_QSB);
+        i.putExtra(MainHook.KEY_ENABLE_GOOGLE_ENGINE, mSwGoogleEngine.isChecked());
+        i.putExtra(MainHook.KEY_ENABLE_GOOGLE_BROWSER, mSwGoogleBrowser.isChecked());
+        i.putExtra(MainHook.KEY_BLOCK_H5_SUGGEST, mSwBlockH5Suggest.isChecked());
+        i.putExtra(MainHook.KEY_ENABLE_REC, mSwRec.isChecked());
+        i.putExtra(MainHook.KEY_BLOCK_ADS, mSwAds.isChecked());
+        i.putExtra(MainHook.KEY_ENABLE_RANK, mSwRank.isChecked());
+        i.putExtra(MainHook.KEY_BLOCK_NOTIFY_PIN, mSwNotify.isChecked());
+        i.putExtra(MainHook.KEY_W_RECENCY, parseInt(mEtRecency.getText().toString(), 35));
+        i.putExtra(MainHook.KEY_W_FREQ, parseInt(mEtFreq.getText().toString(), 20));
+        i.putExtra(MainHook.KEY_W_SLOT, parseInt(mEtSlot.getText().toString(), 25));
+        i.putExtra(MainHook.KEY_W_LOC, parseInt(mEtLoc.getText().toString(), 20));
+        i.putExtra(MainHook.KEY_BLACKLIST, mEtBlacklist.getText().toString().trim());
+        sendBroadcast(i);
+        Toast.makeText(this, "配置已保存并生效", Toast.LENGTH_SHORT).show();
+    }
+
+    private void sendQsbAction(String action) {
+        Intent i = new Intent(action);
+        i.setPackage(MainHook.PKG_QSB);
+        sendBroadcast(i);
+    }
+
+    private static int parseInt(String s, int def) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (Exception e) {
+            return def;
+        }
+    }
+}
