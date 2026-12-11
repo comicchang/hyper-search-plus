@@ -14,6 +14,7 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
+import android.os.Bundle;
 import android.text.TextUtils;
 import android.util.Log;
 
@@ -110,64 +111,99 @@ public final class ContextCollector {
         mLastSyncWallMs = now;
         mLastKnownLocKey = resolveCurrentLocationKey(mAppCtx);
 
+        long startTs = mLastSyncedEventTs > 0
+                ? Math.max(mLastSyncedEventTs + 1L, now - FOURTEEN_DAYS_MS)
+                : (now - FOURTEEN_DAYS_MS);
+        if (startTs >= now) {
+            return;
+        }
+
+        List<SmartScoreEngine.LaunchEvent> batch = new ArrayList<>();
+        long maxTs = mLastSyncedEventTs;
+        int rawEventCount = 0;
+        boolean directOk = false;
+
         try {
             UsageStatsManager usm = (UsageStatsManager) mAppCtx.getSystemService(Context.USAGE_STATS_SERVICE);
-            if (usm == null) {
-                mUsageStatsAvailable = false;
-                return;
-            }
-            long startTs = mLastSyncedEventTs > 0
-                    ? Math.max(mLastSyncedEventTs + 1L, now - FOURTEEN_DAYS_MS)
-                    : (now - FOURTEEN_DAYS_MS);
-            if (startTs >= now) {
-                return;
-            }
+            UsageEvents events = (usm != null) ? usm.queryEvents(startTs, now) : null;
+            if (events != null) {
+                UsageEvents.Event ev = new UsageEvents.Event();
+                String prevPkg = "";
+                long prevTs = 0L;
+                Calendar cal = Calendar.getInstance();
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(ev);
+                    rawEventCount++;
+                    if (ev.getEventType() != EVENT_ACTIVITY_RESUMED) {
+                        continue;
+                    }
+                    String pkg = ev.getPackageName();
+                    long ts = ev.getTimeStamp();
+                    if (TextUtils.isEmpty(pkg)) continue;
+                    // 去重：同一应用 8 秒内的连续 Activity 切换记作一次使用
+                    if (pkg.equals(prevPkg) && (ts - prevTs) < 8000L) {
+                        continue;
+                    }
+                    prevPkg = pkg;
+                    prevTs = ts;
+                    if (ts > maxTs) maxTs = ts;
 
-            UsageEvents events = usm.queryEvents(startTs, now);
-            if (events == null) {
-                mUsageStatsAvailable = false;
-                return;
-            }
-
-            List<SmartScoreEngine.LaunchEvent> batch = new ArrayList<>();
-            UsageEvents.Event ev = new UsageEvents.Event();
-            String prevPkg = "";
-            long prevTs = 0L;
-            long maxTs = mLastSyncedEventTs;
-            int rawEventCount = 0;
-
-            Calendar cal = Calendar.getInstance();
-            while (events.hasNextEvent()) {
-                events.getNextEvent(ev);
-                rawEventCount++;
-                if (ev.getEventType() != EVENT_ACTIVITY_RESUMED) {
-                    continue;
+                    cal.setTimeInMillis(ts);
+                    int hour = cal.get(Calendar.HOUR_OF_DAY);
+                    int dow = cal.get(Calendar.DAY_OF_WEEK);
+                    boolean isWeekday = (dow != Calendar.SATURDAY && dow != Calendar.SUNDAY);
+                    String locKey = (now - ts) <= RECENT_LOC_WINDOW_MS ? mLastKnownLocKey : "";
+                    batch.add(new SmartScoreEngine.LaunchEvent(pkg, ts, hour, isWeekday, locKey));
                 }
-                String pkg = ev.getPackageName();
-                long ts = ev.getTimeStamp();
-                if (TextUtils.isEmpty(pkg)) continue;
-                // 去重：同一应用 8 秒内的连续 Activity 切换记作一次使用
-                if (pkg.equals(prevPkg) && (ts - prevTs) < 8000L) {
-                    continue;
+                if (rawEventCount > 0) {
+                    directOk = true;
                 }
-                prevPkg = pkg;
-                prevTs = ts;
-                if (ts > maxTs) maxTs = ts;
-
-                cal.setTimeInMillis(ts);
-                int hour = cal.get(Calendar.HOUR_OF_DAY);
-                int dow = cal.get(Calendar.DAY_OF_WEEK);
-                boolean isWeekday = (dow != Calendar.SATURDAY && dow != Calendar.SUNDAY);
-                // 仅给最近 5 分钟内新发生的启动事件绑定当前实时位置标签，避免污染历史记录
-                String locKey = (now - ts) <= RECENT_LOC_WINDOW_MS ? mLastKnownLocKey : "";
-                batch.add(new SmartScoreEngine.LaunchEvent(pkg, ts, hour, isWeekday, locKey));
             }
+        } catch (SecurityException se) {
+            Log.w(TAG, "Direct UsageStats unavailable, will try module provider: " + se.getMessage());
+        } catch (Throwable t) {
+            Log.e(TAG, "syncIfNeeded direct error", t);
+        }
 
-            if (rawEventCount > 0 || mTotalEvents > 0) {
-                mUsageStatsAvailable = true;
+        // Android 17+ 宿主未声明 PACKAGE_USAGE_STATS 时回退到本模块合法授权的 UsageStatsProvider
+        boolean providerOk = false;
+        if (!directOk) {
+            try {
+                Bundle req = new Bundle();
+                req.putLong(UsageStatsProvider.EXTRA_START_TS, startTs);
+                req.putLong(UsageStatsProvider.EXTRA_END_TS, now);
+                Bundle res = mAppCtx.getContentResolver().call(
+                        UsageStatsProvider.CONTENT_URI, UsageStatsProvider.METHOD_QUERY_EVENTS, null, req);
+                if (res != null && res.getBoolean(UsageStatsProvider.EXTRA_OK, false)) {
+                    providerOk = true;
+                    String[] pkgs = res.getStringArray(UsageStatsProvider.EXTRA_PKGS);
+                    long[] tss = res.getLongArray(UsageStatsProvider.EXTRA_TS);
+                    if (pkgs != null && tss != null) {
+                        int n = Math.min(pkgs.length, tss.length);
+                        Calendar cal = Calendar.getInstance();
+                        for (int i = 0; i < n; i++) {
+                            String pkg = pkgs[i];
+                            long ts = tss[i];
+                            if (TextUtils.isEmpty(pkg)) continue;
+                            if (ts > maxTs) maxTs = ts;
+                            cal.setTimeInMillis(ts);
+                            int hour = cal.get(Calendar.HOUR_OF_DAY);
+                            int dow = cal.get(Calendar.DAY_OF_WEEK);
+                            boolean isWeekday = (dow != Calendar.SATURDAY && dow != Calendar.SUNDAY);
+                            String locKey = (now - ts) <= RECENT_LOC_WINDOW_MS ? mLastKnownLocKey : "";
+                            batch.add(new SmartScoreEngine.LaunchEvent(pkg, ts, hour, isWeekday, locKey));
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "UsageStatsProvider fallback failed: " + t.getMessage());
             }
+        }
 
-            if (!batch.isEmpty()) {
+        mUsageStatsAvailable = directOk || providerOk || mTotalEvents > 0;
+
+        if (!batch.isEmpty()) {
+            try {
                 SQLiteDatabase db = mDbHelper.getWritableDatabase();
                 db.beginTransaction();
                 try {
@@ -191,13 +227,11 @@ public final class ContextCollector {
                 trimOverflowRows(db);
                 mLastSyncedEventTs = maxTs;
                 initLastSyncedTs();
-                Log.i(TAG, "synced " + batch.size() + " launch events, total=" + mTotalEvents + " locTagged=" + mLocTaggedEvents + " curLoc=" + mLastKnownLocKey);
+                Log.i(TAG, "synced " + batch.size() + " launch events (" + (providerOk ? "provider" : "direct")
+                        + "), total=" + mTotalEvents + " locTagged=" + mLocTaggedEvents + " curLoc=" + mLastKnownLocKey);
+            } catch (Throwable t) {
+                Log.e(TAG, "syncIfNeeded db error", t);
             }
-        } catch (SecurityException se) {
-            mUsageStatsAvailable = false;
-            Log.w(TAG, "UsageStats permission missing: " + se.getMessage());
-        } catch (Throwable t) {
-            Log.e(TAG, "syncIfNeeded error", t);
         }
     }
 

@@ -36,11 +36,8 @@ Every feature has an independent runtime switch (zero overhead when disabled), p
 ## 3-Step Quickstart
 
 1. Install `QsbSmartRank.apk` and enable it in Vector/LSPosed with scope **`com.android.quicksearchbox`**.
-2. Grant `UsageStats` once and force-stop Quick Search Box:
-   ```bash
-   adb shell su -c "appops set com.android.quicksearchbox GET_USAGE_STATS allow"
-   ```
-3. Open **hyper-search-plus**, toggle any module on/off, and tap **Save**.
+2. **Grant Usage Access (no ADB required, Android 17 ready)**: open **hyper-search-plus**, tap **Grant Usage Access** on the status card, and allow Usage Access for **hyper-search-plus** (Quick Search Box reads local launch events via a caller-whitelisted `UsageStatsProvider`, avoiding Android 17 `AppOpsService` ignoring `GET_USAGE_STATS` on host packages that do not declare `PACKAGE_USAGE_STATS`). Force-stop Quick Search Box once.
+3. Toggle any module on/off and tap **Save**.
 
 ## Offline Verification & Build
 

@@ -7,8 +7,10 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -31,6 +33,7 @@ public class ConfigActivity extends Activity {
     private HyperUi ui;
     private TextView mStatusBadge;
     private TextView mStatusBody;
+    private TextView mGrantBtn;
     private Switch mSwGoogleEngine;
     private Switch mSwGoogleBrowser;
     private Switch mSwBlockH5Suggest;
@@ -76,6 +79,9 @@ public class ConfigActivity extends Activity {
             }
             mRegistered = true;
         }
+        if (UsageStatsProvider.hasUsageStatsPermission(this)) {
+            sendQsbAction(MainHook.ACTION_FORCE_SYNC);
+        }
         sendQsbAction(MainHook.ACTION_QUERY_STATE);
     }
 
@@ -117,6 +123,7 @@ public class ConfigActivity extends Activity {
         header.addView(themeBtn, tlp);
 
         mStatusBadge = ui.pill("连接中", ui.surface, ui.muted);
+        mStatusBadge.setOnClickListener(v -> openUsageAccessSettings());
         header.addView(mStatusBadge);
         page.addView(header, ui.lpMatchWrap(0, 12));
 
@@ -126,8 +133,14 @@ public class ConfigActivity extends Activity {
         mStatusBody = ui.text("正在连接全局搜索进程（com.android.quicksearchbox）…", 13, ui.text, false);
         mStatusBody.setLineSpacing(ui.dp(2), 1f);
         statusCard.addView(mStatusBody, ui.lpMatchWrap(0, 8));
+
+        mGrantBtn = ui.primaryButton("前往授予「使用情况访问权限」");
+        mGrantBtn.setOnClickListener(v -> openUsageAccessSettings());
+        mGrantBtn.setVisibility(UsageStatsProvider.hasUsageStatsPermission(this) ? View.GONE : View.VISIBLE);
+        statusCard.addView(mGrantBtn, ui.lpMatchWrap(0, 8));
+
         TextView guide = ui.text(
-                "3 步上手：1. Vector 勾选作用域「搜索」  2. 授予 UsageStats 权限一次  3. 强停「搜索」生效",
+                "3 步上手：1. Vector 勾选作用域「搜索」  2. 点上方按钮授予本应用使用情况访问权限  3. 强停「搜索」生效",
                 11, ui.muted, false);
         guide.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
         guide.setBackground(ui.rounded(ui.surface, 0, 10));
@@ -287,17 +300,20 @@ public class ConfigActivity extends Activity {
 
     private void renderState(Intent i) {
         boolean usageOk = i.getBooleanExtra("usage_ok", false);
+        boolean selfGranted = UsageStatsProvider.hasUsageStatsPermission(this);
         int totalEvents = i.getIntExtra("total_events", 0);
         int locEvents = i.getIntExtra("loc_events", 0);
         int blockedH5 = i.getIntExtra("google_blocked_count", 0);
         String curLoc = i.getStringExtra("cur_loc");
         String curSlot = i.getStringExtra("cur_time_slot");
 
-        mStatusBadge.setText(usageOk ? "运行中" : "缺权限");
+        boolean ready = usageOk || (selfGranted && totalEvents > 0);
+        mStatusBadge.setText(ready ? "运行中" : "缺权限");
         mStatusBadge.setTextColor(Color.WHITE);
-        mStatusBadge.setBackground(ui.rounded(usageOk ? ui.green : ui.amber, 0, 999));
+        mStatusBadge.setBackground(ui.rounded(ready ? ui.green : ui.amber, 0, 999));
+        mGrantBtn.setVisibility(selfGranted ? View.GONE : View.VISIBLE);
 
-        mStatusBody.setText("使用统计权限：" + (usageOk ? "已就绪" : "未授权（请授予 GET_USAGE_STATS）")
+        mStatusBody.setText("使用统计权限：" + (ready ? "已就绪" : (selfGranted ? "本应用已授权，点击下方「立即重算推荐」或重开搜索生效" : "未授权（点下方按钮为「全局搜索增强」打开使用情况访问权限）"))
                 + "\n本地样本：" + totalEvents + " 条（含场景 " + locEvents + " 条） · 已拦云联想 " + blockedH5 + " 次"
                 + "\n当前场景：" + (curSlot != null ? curSlot : "-") + " · " + (curLoc != null ? curLoc : "-"));
 
@@ -337,6 +353,20 @@ public class ConfigActivity extends Activity {
         i.putExtra(MainHook.KEY_BLACKLIST, mEtBlacklist.getText().toString().trim());
         sendBroadcast(i);
         Toast.makeText(this, "配置已保存并生效", Toast.LENGTH_SHORT).show();
+    }
+
+    private void openUsageAccessSettings() {
+        try {
+            Intent intent = new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (Throwable t) {
+            try {
+                startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+            } catch (Throwable t2) {
+                Toast.makeText(this, "请在系统设置中搜索「使用情况访问权限」并允许「全局搜索增强」", Toast.LENGTH_LONG).show();
+            }
+        }
     }
 
     private void sendQsbAction(String action) {
