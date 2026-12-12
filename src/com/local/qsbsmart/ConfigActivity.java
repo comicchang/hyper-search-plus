@@ -122,6 +122,17 @@ public class ConfigActivity extends Activity {
         tlp.rightMargin = ui.dp(6);
         header.addView(themeBtn, tlp);
 
+        TextView restartPill = ui.pill("重启", ui.accentSoft, ui.accent);
+        restartPill.setOnClickListener(v -> HyperUi.restartScopedApps(this, restartPill, null, () -> {
+            if (mStatusBadge != null) {
+                mStatusBadge.postDelayed(() -> sendQsbAction(MainHook.ACTION_QUERY_STATE), 900L);
+            }
+        }));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rlp.rightMargin = ui.dp(6);
+        header.addView(restartPill, rlp);
+
         mStatusBadge = ui.pill("连接中", ui.surface, ui.muted);
         mStatusBadge.setOnClickListener(v -> openUsageAccessSettings());
         header.addView(mStatusBadge);
@@ -140,11 +151,19 @@ public class ConfigActivity extends Activity {
         statusCard.addView(mGrantBtn, ui.lpMatchWrap(0, 8));
 
         TextView guide = ui.text(
-                "3 步上手：1. Vector 勾选作用域「搜索」  2. 点上方按钮授予本应用使用情况访问权限  3. 强停「搜索」生效",
+                "3 步上手：1. Vector 勾选作用域「搜索」  2. 点上方按钮授予本应用使用情况访问权限  3. 点「重启作用域应用」生效",
                 11, ui.muted, false);
         guide.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
         guide.setBackground(ui.rounded(ui.surface, 0, 10));
-        statusCard.addView(guide);
+        statusCard.addView(guide, ui.lpMatchWrap(0, 8));
+
+        TextView restartBtn = ui.secondaryButton("重启作用域应用（全局搜索）");
+        restartBtn.setOnClickListener(v -> HyperUi.restartScopedApps(this, restartBtn, null, () -> {
+            if (mStatusBadge != null) {
+                mStatusBadge.postDelayed(() -> sendQsbAction(MainHook.ACTION_QUERY_STATE), 900L);
+            }
+        }));
+        statusCard.addView(restartBtn);
         page.addView(statusCard);
 
         // 分组 1：Google 网页搜索与联想拦截（独立模块化开关）

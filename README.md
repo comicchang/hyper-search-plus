@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/icon.svg" width="84" height="84" alt="HyperSearchPlus Icon" />
+
 # hyper-search-plus（HyperOS 全局搜索增强）
 
 **一站式重塑小米 HyperOS 全局搜索：Google 搜索引擎直达默认浏览器 + 拦截 H5 云联想 + 干掉云端推荐与广告 + 本地 Spotlight 推荐与 6 级前缀优先重排**

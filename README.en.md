@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/icon.svg" width="84" height="84" alt="HyperSearchPlus Icon" />
+
 # hyper-search-plus
 
 **All-in-one enhancement module for Xiaomi HyperOS Quick Search Box — Google Search in your default browser, local H5 cloud-suggestion blocking, zero-ad local Spotlight recommendations, and strict prefix-first ranking.**

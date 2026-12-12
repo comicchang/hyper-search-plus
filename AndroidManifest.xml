@@ -13,14 +13,15 @@
     <application
         android:allowBackup="false"
         android:label="全局搜索增强"
-        android:icon="@drawable/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher">
 
         <meta-data
             android:name="xposedmodule"
             android:value="true" />
         <meta-data
             android:name="xposeddescription"
-            android:value="去除小米全局搜索云端推荐与广告，改为基于本地使用频率、时间衰减、时段与位置上下文的智能推荐，并强制应用搜索前缀优先与本地频次排序" />
+            android:value="HyperOS 全局搜索增强：Google 搜索引擎直达默认浏览器、拦截 H5 云联想、离线 4 维 Spotlight 智能推荐与 6 级前缀优先搜索重排" />
         <meta-data
             android:name="xposedminversion"
             android:value="82" />
