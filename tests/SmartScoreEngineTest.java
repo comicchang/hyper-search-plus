@@ -1,4 +1,4 @@
-package com.local.qsbsmart;
+package com.ooxxcc.qsbsmart;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -21,6 +21,8 @@ public final class SmartScoreEngineTest {
         testTimeOfDayAndMidnightWraparound();
         testLocationWifiRoamingAndHomeSwitch();
         testExcludedAndExpiredEvents();
+        testInternalCrossSyllablePrefixAndAllTiers();
+        testPureLocalRankingIgnoresOrigScoreAndEdgeCases();
         System.out.println("ALL " + sPassed + " TESTS PASSED");
     }
 
@@ -163,6 +165,66 @@ public final class SmartScoreEngineTest {
                 events, now, 11, true, "", excluded, SmartScoreEngine.Weights.defaults());
         assertTrue(res.size() == 1 && "com.valid.app".equals(res.get(0).pkg),
                 "Only valid non-excluded recent app should remain");
+        sPassed++;
+    }
+
+    private static void testInternalCrossSyllablePrefixAndAllTiers() {
+        // 回归：内部音节跨音节前缀（wei xin wen -> 查询 xinw 必须命中 Tier 4 而非降级到 T1）
+        SmartScoreEngine.AppCandidate wxw = new SmartScoreEngine.AppCandidate(
+                "com.example.wxw", "微新闻", null,
+                "weixinwen", "wei xin wen", "wxw", null, null,
+                0.0, 0.0);
+        SmartScoreEngine.RankResult rCross = SmartScoreEngine.computeSearchRank("xinw", wxw, 0.2);
+        assertTrue(rCross.tier == 4, "Internal cross-syllable 'xinw' in 'wei xin wen' must hit Tier 4, got " + rCross.tier);
+
+        // Tier 3 驼峰词边界
+        SmartScoreEngine.AppCandidate camel = new SmartScoreEngine.AppCandidate(
+                "com.example.camel", "MySuperApp", null,
+                "mysuperapp", "my super app", "msa", null, null,
+                0.0, 0.0);
+        SmartScoreEngine.RankResult rCamel = SmartScoreEngine.computeSearchRank("super", camel, 0.1);
+        assertTrue(rCamel.tier == 3 || rCamel.tier == 4, "Camel boundary 'super' should hit >= Tier 3, got " + rCamel.tier);
+
+        // Tier 1 包名子串弱包含
+        SmartScoreEngine.AppCandidate pkgOnly = new SmartScoreEngine.AppCandidate(
+                "com.foobar.hiddenpkg", "无关联名", null,
+                "wuguanlianming", "wu guan lian ming", "wglm", null, null,
+                0.0, 0.0);
+        SmartScoreEngine.RankResult rPkg = SmartScoreEngine.computeSearchRank("hidden", pkgOnly, 0.0);
+        assertTrue(rPkg.tier == 1, "Package substring should hit Tier 1, got " + rPkg.tier);
+        sPassed++;
+    }
+
+    private static void testPureLocalRankingIgnoresOrigScoreAndEdgeCases() {
+        // 同层同个人分时，原厂高分（云端热度）不得改变排序结果
+        SmartScoreEngine.AppCandidate lowOrig = new SmartScoreEngine.AppCandidate(
+                "com.a.app", "AlphaTool", null,
+                "alphatool", "alpha tool", "at", null, null,
+                1.0, 2.0);
+        SmartScoreEngine.AppCandidate highOrig = new SmartScoreEngine.AppCandidate(
+                "com.b.app", "AlphaBeta", null,
+                "alphabeta", "alpha beta", "ab", null, null,
+                9999.0, 2.0);
+        SmartScoreEngine.RankResult rLow = SmartScoreEngine.computeSearchRank("alpha", lowOrig, 0.5);
+        SmartScoreEngine.RankResult rHigh = SmartScoreEngine.computeSearchRank("alpha", highOrig, 0.5);
+        assertTrue(Math.abs(rLow.finalScore - rHigh.finalScore) < 1e-6,
+                "Cloud origScore must not alter finalScore: " + rLow.finalScore + " vs " + rHigh.finalScore);
+
+        // 空查询不崩溃且返回 0 阶
+        SmartScoreEngine.RankResult rEmpty = SmartScoreEngine.computeSearchRank("   ", lowOrig, 0.5);
+        assertTrue(rEmpty.tier == 0, "Empty query should return tier 0");
+
+        // 全零权重与全事件排除平稳降级
+        long now = 1_796_900_000_000L;
+        List<SmartScoreEngine.LaunchEvent> events = Collections.singletonList(
+                new SmartScoreEngine.LaunchEvent("com.a.app", now - 60_000L, 10, true, "mobile"));
+        List<SmartScoreEngine.RecScore> zeroW = SmartScoreEngine.computeRecommendations(
+                events, now, 10, true, "mobile", null, new SmartScoreEngine.Weights(0, 0, 0, 0));
+        assertTrue(zeroW.size() == 1 && !Double.isNaN(zeroW.get(0).total),
+                "Zero weights must degrade gracefully without NaN");
+        List<SmartScoreEngine.RecScore> allExcl = SmartScoreEngine.computeRecommendations(
+                events, now, 10, true, "mobile", Collections.singleton("com.a.app"), SmartScoreEngine.Weights.defaults());
+        assertTrue(allExcl.isEmpty(), "All-excluded events should return empty list");
         sPassed++;
     }
 }

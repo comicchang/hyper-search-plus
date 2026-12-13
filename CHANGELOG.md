@@ -2,7 +2,7 @@
 
 ## v1.1.0 (2026-12-11)
 
-- Fixed Android 17 `GET_USAGE_STATS` permission gap: declared `PACKAGE_USAGE_STATS` on `com.local.qsbsmart`, added caller-whitelisted `UsageStatsProvider` for offline launch-event sync into `com.android.quicksearchbox`, and added a one-tap Usage Access settings button in `ConfigActivity`.
+- Fixed Android 17 `GET_USAGE_STATS` permission gap: declared `PACKAGE_USAGE_STATS` on `com.ooxxcc.qsbsmart`, added caller-whitelisted `UsageStatsProvider` for offline launch-event sync into `com.android.quicksearchbox`, and added a one-tap Usage Access settings button in `ConfigActivity`.
 - Improved toggle switch checked-state contrast with an opaque high-contrast capsule style.
 
 ## v1.0.0 (2026-12-11)

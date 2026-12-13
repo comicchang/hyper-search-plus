@@ -1,7 +1,6 @@
-package com.local.qsbsmart;
+package com.ooxxcc.qsbsmart;
 
 import android.content.BroadcastReceiver;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -16,20 +15,19 @@ import android.text.TextUtils;
 import android.util.Log;
 
 import java.lang.reflect.Field;
-import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -39,25 +37,25 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
  * 小米全局搜索智能推荐与排序模块（作用域：com.android.quicksearchbox）：
- * 1. Hook RecentAppManager (com.android.quicksearchbox.recentapp.c):
- *    - 替换 g() 返回值：彻底绕过云端 getAppSuggest / 内置小游戏 JSON，改用本地多维推荐引擎。
- *    - 短路 h()/l() 与 F0.E0.a()/c()：彻底屏蔽推荐栏下载广告与小游戏插槽。
- * 2. Hook f3.d0.P()（可选）：屏蔽未读通知强行置顶，保持纯算法推荐顺序。
- * 3. Hook n2.i.N()（本地应用搜索排序）：
- *    - 强制 6 级硬匹配分层（完全 > 标题前缀 > 拼音/首字母前缀 > 词边界 > 标题子串 > 弱包含），
- *      同层内清零云端全网热度，改按本地推荐分 + 本地点击分排序。
+ * 1. 控制广播受 signature 权限保护，配置一律经 UID 鉴权的 UsageStatsProvider 拉取；
+ * 2. 所有 UsageStats / SQLite / PackageManager 预解析全部收口到串行后台工作线程，
+ *    主线程 Hook 仅 O(1) 读取不可变 RecSnapshot，杜绝主线程卡顿与并发覆盖；
+ * 3. 搜索重排采用 6 级硬匹配分层且彻底清零原厂云端分，避免二次重排污染。
  */
 public class MainHook implements IXposedHookLoadPackage {
 
     public static final String TAG = "HyperSearchPlus";
-    public static final String PKG_SELF = "com.local.qsbsmart";
+    public static final String PKG_SELF = "com.ooxxcc.qsbsmart";
     public static final String PKG_QSB = "com.android.quicksearchbox";
+    public static final String PERM_CONTROL = "com.ooxxcc.qsbsmart.permission.CONTROL";
 
-    public static final String ACTION_QUERY_STATE = "com.local.qsbsmart.ACTION_QUERY_STATE";
-    public static final String ACTION_STATE_RESULT = "com.local.qsbsmart.ACTION_STATE_RESULT";
-    public static final String ACTION_UPDATE_CONFIG = "com.local.qsbsmart.ACTION_UPDATE_CONFIG";
-    public static final String ACTION_FORCE_SYNC = "com.local.qsbsmart.ACTION_FORCE_SYNC";
-    public static final String ACTION_CLEAR_DATA = "com.local.qsbsmart.ACTION_CLEAR_DATA";
+    public static final String ACTION_QUERY_STATE = "com.ooxxcc.qsbsmart.ACTION_QUERY_STATE";
+    public static final String ACTION_STATE_RESULT = "com.ooxxcc.qsbsmart.ACTION_STATE_RESULT";
+    public static final String ACTION_UPDATE_CONFIG = "com.ooxxcc.qsbsmart.ACTION_UPDATE_CONFIG";
+    public static final String ACTION_FORCE_SYNC = "com.ooxxcc.qsbsmart.ACTION_FORCE_SYNC";
+    public static final String ACTION_CLEAR_DATA = "com.ooxxcc.qsbsmart.ACTION_CLEAR_DATA";
+    public static final String EXTRA_QUERY_NONCE = "query_nonce";
+    public static final String EXTRA_SAVE_ACK = "save_ack";
 
     private static final String PREF_NAME = "qsb_smart_rank_cfg";
     public static final String KEY_ENABLE_REC = "enable_smart_rec";
@@ -73,6 +71,8 @@ public class MainHook implements IXposedHookLoadPackage {
     public static final String KEY_W_LOC = "w_loc";
     public static final String KEY_BLACKLIST = "blacklist_pkgs";
 
+    private static final long SNAPSHOT_TTL_MS = 5000L;
+
     private static final Set<String> SYSTEM_EXCLUDED_PKGS = new HashSet<>(Arrays.asList(
             "android",
             "com.android.systemui",
@@ -86,16 +86,53 @@ public class MainHook implements IXposedHookLoadPackage {
             "com.miui.guardprovider"
     ));
 
-    private static volatile boolean sInitialized = false;
-    private static Context sAppCtx;
-    private static ContextCollector sCollector;
-    private static Handler sWorker;
+    private static final class AppMeta {
+        final String pkg;
+        final String componentFlatten;
+        final String label;
 
-    // 推荐结果短期内存缓存（避免单次下拉 j()/k() 连续触发重复计算，同时供搜索排序复用）
-    private static final Object sCacheLock = new Object();
-    private static long sCacheTimeMs = 0L;
-    private static List<SmartScoreEngine.RecScore> sCachedRecs = Collections.emptyList();
-    private static Map<String, Double> sCachedRecScoreMap = Collections.emptyMap();
+        AppMeta(String pkg, String componentFlatten, String label) {
+            this.pkg = pkg;
+            this.componentFlatten = componentFlatten;
+            this.label = label;
+        }
+    }
+
+    private static final class RecSnapshot {
+        final List<SmartScoreEngine.RecScore> recs;
+        final Map<String, Double> scoreMap;
+        final List<AppMeta> readyApps;
+        final long computedAtMs;
+        final String locKey;
+
+        RecSnapshot(List<SmartScoreEngine.RecScore> recs,
+                    Map<String, Double> scoreMap,
+                    List<AppMeta> readyApps,
+                    long computedAtMs,
+                    String locKey) {
+            this.recs = recs;
+            this.scoreMap = scoreMap;
+            this.readyApps = readyApps;
+            this.computedAtMs = computedAtMs;
+            this.locKey = locKey;
+        }
+
+        static final RecSnapshot EMPTY = new RecSnapshot(
+                Collections.<SmartScoreEngine.RecScore>emptyList(),
+                Collections.<String, Double>emptyMap(),
+                Collections.<AppMeta>emptyList(),
+                0L,
+                "");
+    }
+
+    private static volatile boolean sInitialized = false;
+    private static volatile Context sAppCtx;
+    private static volatile ContextCollector sCollector;
+    private static volatile Handler sWorker;
+
+    // 单写者（sWorker）不可变快照，Hook 热路径零锁零 I/O 直接读取
+    private static volatile RecSnapshot sSnapshot = RecSnapshot.EMPTY;
+    private static final AtomicBoolean sRefreshScheduled = new AtomicBoolean(false);
 
     // 最近搜索排序追踪日志（最多保留 12 条）
     private static final ArrayDeque<String> sRecentSearchTraces = new ArrayDeque<>();
@@ -154,11 +191,12 @@ public class MainHook implements IXposedHookLoadPackage {
         ht.start();
         sWorker = new Handler(ht.getLooper());
 
-        // 启动时异步做一次初始同步
+        // 启动时在后台串行同步配置与初始推荐快照
         sWorker.post(new Runnable() {
             @Override
             public void run() {
-                refreshRecommendations(true);
+                pullAuthoritativeConfig();
+                refreshRecommendationsOnWorker(true);
             }
         });
 
@@ -173,35 +211,39 @@ public class MainHook implements IXposedHookLoadPackage {
             public void onReceive(Context context, final Intent intent) {
                 if (intent == null || intent.getAction() == null) return;
                 final String action = intent.getAction();
+                final String nonce = intent.getStringExtra(EXTRA_QUERY_NONCE);
                 sWorker.post(new Runnable() {
                     @Override
                     public void run() {
                         if (ACTION_UPDATE_CONFIG.equals(action)) {
-                            handleUpdateConfig(intent.getExtras());
-                            refreshRecommendations(true);
-                            replyState();
+                            // 仅将广播作为无负载触发信号，权威配置一律经 UID 鉴权 Provider 拉取
+                            boolean pulled = pullAuthoritativeConfig();
+                            refreshRecommendationsOnWorker(true);
+                            replyState(nonce, pulled);
                         } else if (ACTION_FORCE_SYNC.equals(action)) {
-                            refreshRecommendations(true);
-                            replyState();
+                            refreshRecommendationsOnWorker(true);
+                            replyState(nonce, false);
                         } else if (ACTION_CLEAR_DATA.equals(action)) {
                             if (sCollector != null) {
                                 sCollector.clearAllEvents();
                             }
-                            refreshRecommendations(true);
-                            replyState();
+                            refreshRecommendationsOnWorker(true);
+                            replyState(nonce, false);
                         } else if (ACTION_QUERY_STATE.equals(action)) {
-                            refreshRecommendations(false);
-                            replyState();
+                            pullAuthoritativeConfig();
+                            refreshRecommendationsOnWorker(false);
+                            replyState(nonce, false);
                         }
                     }
                 });
             }
         };
 
+        // 限制发送者必须持有本模块自签 signature 权限 PERM_CONTROL，阻断第三方应用伪造控制广播
         if (Build.VERSION.SDK_INT >= 33) {
-            sAppCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
+            sAppCtx.registerReceiver(receiver, filter, PERM_CONTROL, null, Context.RECEIVER_EXPORTED);
         } else {
-            sAppCtx.registerReceiver(receiver, filter);
+            sAppCtx.registerReceiver(receiver, filter, PERM_CONTROL, null);
         }
         Log.i(TAG, "QsbSmartRank initialized in com.android.quicksearchbox");
     }
@@ -274,6 +316,11 @@ public class MainHook implements IXposedHookLoadPackage {
                             }
                         }
                     });
+            Log.i(TAG, "hooked F0.E0.a()");
+        } catch (Throwable t) {
+            Log.w(TAG, "hook F0.E0.a() failed: " + t.getMessage());
+        }
+        try {
             XposedHelpers.findAndHookMethod(
                     "F0.E0",
                     cl,
@@ -288,9 +335,9 @@ public class MainHook implements IXposedHookLoadPackage {
                             }
                         }
                     });
-            Log.i(TAG, "hooked F0.E0 ad slots a()/c()");
+            Log.i(TAG, "hooked F0.E0.c()");
         } catch (Throwable t) {
-            Log.w(TAG, "hook F0.E0 ad slots failed: " + t.getMessage());
+            Log.w(TAG, "hook F0.E0.c() failed: " + t.getMessage());
         }
 
         // 4. 可选：拦截未读通知强行置顶 f3.d0.P()
@@ -363,6 +410,7 @@ public class MainHook implements IXposedHookLoadPackage {
             Map<String, Double> recMap = getRecScoreMapSnapshot();
             final Map<Object, Double> newScores = new HashMap<>(items.size());
             final Map<Object, SmartScoreEngine.RankResult> ranks = new HashMap<>(items.size());
+            int writeFailures = 0;
 
             for (Object item : items) {
                 if (item == null) continue;
@@ -374,8 +422,6 @@ public class MainHook implements IXposedHookLoadPackage {
                 String forShort = safeGetString(item, "v");
                 List<String> aliasPinyin = safeGetStringList(item, "w");
                 List<String> aliasForShort = safeGetStringList(item, "y");
-                double origScore = safeGetDouble(item, "W");
-                // 原厂 H = list[1] * localClickHotScore（当前系数 4.0），折算回原始本地点击热度
                 double localHotRaw = Math.max(0.0, safeGetDouble(item, "H") / 4.0);
 
                 double recNorm = 0.0;
@@ -386,28 +432,41 @@ public class MainHook implements IXposedHookLoadPackage {
 
                 SmartScoreEngine.AppCandidate cand = new SmartScoreEngine.AppCandidate(
                         pkg, title, aliases, pinyin, splitPinyin, forShort,
-                        aliasPinyin, aliasForShort, origScore, localHotRaw);
+                        aliasPinyin, aliasForShort, 0.0, localHotRaw);
                 SmartScoreEngine.RankResult rr = SmartScoreEngine.computeSearchRank(query, cand, recNorm);
 
-                safeSetDouble(item, "W", rr.finalScore);
-                safeSetDouble(item, "J", rr.finalScore);
+                if (!safeSetDouble(item, "W", rr.finalScore)) writeFailures++;
+                if (!safeSetDouble(item, "J", rr.finalScore)) writeFailures++;
                 newScores.put(item, rr.finalScore);
                 ranks.put(item, rr);
             }
 
-            Collections.sort(items, new Comparator<Object>() {
-                @Override
-                public int compare(Object a, Object b) {
-                    double sa = newScores.containsKey(a) ? newScores.get(a) : 0.0;
-                    double sb = newScores.containsKey(b) ? newScores.get(b) : 0.0;
-                    return Double.compare(sb, sa);
-                }
-            });
+            try {
+                Collections.sort(items, new Comparator<Object>() {
+                    @Override
+                    public int compare(Object a, Object b) {
+                        double sa = newScores.containsKey(a) ? newScores.get(a) : 0.0;
+                        double sb = newScores.containsKey(b) ? newScores.get(b) : 0.0;
+                        return Double.compare(sb, sa);
+                    }
+                });
+            } catch (UnsupportedOperationException uoe) {
+                Log.w(TAG, "rerankLocalAppSuggestions: host list is unmodifiable");
+                return;
+            }
 
-            // 记录摘要追踪供 ConfigActivity 查看
+            if (writeFailures > 0) {
+                Log.w(TAG, "rerankLocalAppSuggestions: score field write failures=" + writeFailures);
+            }
+
+            // 记录摘要追踪供 ConfigActivity 查看（使用 Calendar 避免 SimpleDateFormat 分配）
+            Calendar nowCal = Calendar.getInstance();
             StringBuilder sb = new StringBuilder();
-            String ts = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
-            sb.append(ts).append(" q=\"").append(query).append("\" -> ");
+            sb.append(String.format(Locale.US, "%02d:%02d:%02d",
+                    nowCal.get(Calendar.HOUR_OF_DAY),
+                    nowCal.get(Calendar.MINUTE),
+                    nowCal.get(Calendar.SECOND)));
+            sb.append(" q=\"").append(query).append("\" -> ");
             int limit = Math.min(5, items.size());
             for (int i = 0; i < limit; i++) {
                 Object it = items.get(i);
@@ -432,34 +491,34 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
+    /**
+     * 主线程零 I/O 构建推荐对象：只读取后台工作线程预计算好的 RecSnapshot；
+     * 若快照过期则异步触发后台刷新，若关键反射字段写入失败则整批回退原厂，绝不产出残缺对象。
+     */
     private static ArrayList<Object> buildSmartRecentAppObjects(ClassLoader cl) {
         try {
-            List<SmartScoreEngine.RecScore> scores = refreshRecommendations(false);
-            if (scores.isEmpty()) {
+            RecSnapshot snap = getSnapshotAndMaybeRefresh();
+            if (snap.readyApps.isEmpty()) {
                 return null;
             }
             Class<?> recentAppCls = XposedHelpers.findClass("F0.d0", cl);
-            PackageManager pm = sAppCtx.getPackageManager();
-            ArrayList<Object> out = new ArrayList<>();
+            ArrayList<Object> out = new ArrayList<>(snap.readyApps.size());
 
-            // 生成 Top 32 候选，留足余量给原厂过滤 Dock 栏与用户手动隐藏列表
-            for (SmartScoreEngine.RecScore sc : scores) {
-                if (out.size() >= 32) break;
-                Intent launch = pm.getLaunchIntentForPackage(sc.pkg);
-                if (launch == null || launch.getComponent() == null) {
-                    continue;
-                }
-                String label = resolveAppLabel(pm, sc.pkg);
+            for (AppMeta meta : snap.readyApps) {
                 Object item = recentAppCls.getDeclaredConstructor().newInstance();
-                safeSetObject(item, "g", sc.pkg);
-                safeSetObject(item, "b", launch.getComponent().flattenToString());
-                safeSetObject(item, "e", label);
-                safeSetObject(item, "J", "LOCAL");
-                safeSetBoolean(item, "I", true);
+                boolean okPkg = safeSetObject(item, "g", meta.pkg);
+                boolean okComp = safeSetObject(item, "b", meta.componentFlatten);
+                boolean okLabel = safeSetObject(item, "e", meta.label);
+                boolean okSrc = safeSetObject(item, "J", "LOCAL");
+                boolean okFlag = safeSetBoolean(item, "I", true);
+                if (!okPkg || !okComp || !okLabel || !okSrc || !okFlag) {
+                    Log.w(TAG, "[REC] F0.d0 field schema mismatch (pkg=" + okPkg + ", comp=" + okComp
+                            + ", label=" + okLabel + "), falling back to stock");
+                    return null;
+                }
                 out.add(item);
             }
-            Log.i(TAG, "[REC] generated " + out.size() + " smart recent apps (loc="
-                    + (sCollector != null ? sCollector.getCurrentLocationKey() : "") + ")");
+            Log.i(TAG, "[REC] generated " + out.size() + " smart recent apps (loc=" + snap.locKey + ")");
             return out;
         } catch (Throwable t) {
             Log.e(TAG, "buildSmartRecentAppObjects failed", t);
@@ -467,20 +526,58 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static List<SmartScoreEngine.RecScore> refreshRecommendations(boolean force) {
+    private static RecSnapshot getSnapshotAndMaybeRefresh() {
+        RecSnapshot snap = sSnapshot;
         long now = System.currentTimeMillis();
-        synchronized (sCacheLock) {
-            if (!force && !sCachedRecs.isEmpty() && (now - sCacheTimeMs) < 5000L) {
-                return sCachedRecs;
+        if ((now - snap.computedAtMs) >= SNAPSHOT_TTL_MS) {
+            scheduleAsyncRefresh();
+        }
+        return snap;
+    }
+
+    private static void scheduleAsyncRefresh() {
+        Handler worker = sWorker;
+        if (worker == null) return;
+        if (!sRefreshScheduled.compareAndSet(false, true)) {
+            return;
+        }
+        worker.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    refreshRecommendationsOnWorker(false);
+                } finally {
+                    sRefreshScheduled.set(false);
+                }
             }
+        });
+    }
+
+    /** 仅在 sWorker 串行线程上执行，统一发布不可变快照（含空事件清空旧快照）。 */
+    private static void refreshRecommendationsOnWorker(boolean force) {
+        long now = System.currentTimeMillis();
+        RecSnapshot cur = sSnapshot;
+        if (!force && cur.computedAtMs > 0L && (now - cur.computedAtMs) < SNAPSHOT_TTL_MS) {
+            return;
         }
-        if (sCollector == null || sAppCtx == null) {
-            return Collections.emptyList();
+        ContextCollector collector = sCollector;
+        Context appCtx = sAppCtx;
+        if (collector == null || appCtx == null) {
+            sSnapshot = RecSnapshot.EMPTY;
+            return;
         }
-        sCollector.syncIfNeeded(force);
-        List<SmartScoreEngine.LaunchEvent> events = sCollector.loadRecentEvents();
+        collector.syncIfNeeded(force);
+        List<SmartScoreEngine.LaunchEvent> events = collector.loadRecentEvents();
+        String curLoc = collector.getCurrentLocationKey();
         if (events.isEmpty()) {
-            return Collections.emptyList();
+            // 事件为空时必须显式发布空快照，清除旧缓存
+            sSnapshot = new RecSnapshot(
+                    Collections.<SmartScoreEngine.RecScore>emptyList(),
+                    Collections.<String, Double>emptyMap(),
+                    Collections.<AppMeta>emptyList(),
+                    now,
+                    curLoc);
+            return;
         }
 
         Calendar cal = Calendar.getInstance();
@@ -488,7 +585,6 @@ public class MainHook implements IXposedHookLoadPackage {
         int hour = cal.get(Calendar.HOUR_OF_DAY);
         int dow = cal.get(Calendar.DAY_OF_WEEK);
         boolean isWeekday = (dow != Calendar.SATURDAY && dow != Calendar.SUNDAY);
-        String curLoc = sCollector.getCurrentLocationKey();
 
         Set<String> excluded = new HashSet<>(SYSTEM_EXCLUDED_PKGS);
         excluded.addAll(getUserBlacklist());
@@ -508,24 +604,33 @@ public class MainHook implements IXposedHookLoadPackage {
         for (SmartScoreEngine.RecScore rs : computed) {
             map.put(rs.pkg, rs.total);
         }
-        synchronized (sCacheLock) {
-            sCachedRecs = computed;
-            sCachedRecScoreMap = map;
-            sCacheTimeMs = now;
+
+        // 在后台线程预解析 Top 32 可启动应用的组件名与标签，主线程 Hook 零 PackageManager IPC
+        PackageManager pm = appCtx.getPackageManager();
+        List<AppMeta> readyApps = new ArrayList<>(32);
+        for (SmartScoreEngine.RecScore rs : computed) {
+            if (readyApps.size() >= 32) break;
+            try {
+                Intent launch = pm.getLaunchIntentForPackage(rs.pkg);
+                if (launch == null || launch.getComponent() == null) {
+                    continue;
+                }
+                String label = resolveAppLabel(pm, rs.pkg);
+                readyApps.add(new AppMeta(rs.pkg, launch.getComponent().flattenToString(), label));
+            } catch (Throwable ignored) {
+            }
         }
-        return computed;
+
+        sSnapshot = new RecSnapshot(
+                Collections.unmodifiableList(computed),
+                Collections.unmodifiableMap(map),
+                Collections.unmodifiableList(readyApps),
+                now,
+                curLoc);
     }
 
     private static Map<String, Double> getRecScoreMapSnapshot() {
-        synchronized (sCacheLock) {
-            if (!sCachedRecScoreMap.isEmpty()) {
-                return sCachedRecScoreMap;
-            }
-        }
-        refreshRecommendations(false);
-        synchronized (sCacheLock) {
-            return sCachedRecScoreMap;
-        }
+        return getSnapshotAndMaybeRefresh().scoreMap;
     }
 
     private static SharedPreferences getPrefs() {
@@ -544,30 +649,43 @@ public class MainHook implements IXposedHookLoadPackage {
         return out;
     }
 
-    private static void handleUpdateConfig(Bundle extras) {
-        if (extras == null || sAppCtx == null) return;
-        SharedPreferences.Editor ed = getPrefs().edit();
-        if (extras.containsKey(KEY_ENABLE_REC)) ed.putBoolean(KEY_ENABLE_REC, extras.getBoolean(KEY_ENABLE_REC, true));
-        if (extras.containsKey(KEY_BLOCK_ADS)) ed.putBoolean(KEY_BLOCK_ADS, extras.getBoolean(KEY_BLOCK_ADS, true));
-        if (extras.containsKey(KEY_ENABLE_RANK)) ed.putBoolean(KEY_ENABLE_RANK, extras.getBoolean(KEY_ENABLE_RANK, true));
-        if (extras.containsKey(KEY_BLOCK_NOTIFY_PIN)) ed.putBoolean(KEY_BLOCK_NOTIFY_PIN, extras.getBoolean(KEY_BLOCK_NOTIFY_PIN, true));
-        if (extras.containsKey(KEY_ENABLE_GOOGLE_ENGINE)) ed.putBoolean(KEY_ENABLE_GOOGLE_ENGINE, extras.getBoolean(KEY_ENABLE_GOOGLE_ENGINE, true));
-        if (extras.containsKey(KEY_ENABLE_GOOGLE_BROWSER)) ed.putBoolean(KEY_ENABLE_GOOGLE_BROWSER, extras.getBoolean(KEY_ENABLE_GOOGLE_BROWSER, true));
-        if (extras.containsKey(KEY_BLOCK_H5_SUGGEST)) ed.putBoolean(KEY_BLOCK_H5_SUGGEST, extras.getBoolean(KEY_BLOCK_H5_SUGGEST, true));
-        if (extras.containsKey(KEY_W_RECENCY)) ed.putInt(KEY_W_RECENCY, clampWeight(extras.getInt(KEY_W_RECENCY, 35)));
-        if (extras.containsKey(KEY_W_FREQ)) ed.putInt(KEY_W_FREQ, clampWeight(extras.getInt(KEY_W_FREQ, 20)));
-        if (extras.containsKey(KEY_W_SLOT)) ed.putInt(KEY_W_SLOT, clampWeight(extras.getInt(KEY_W_SLOT, 25)));
-        if (extras.containsKey(KEY_W_LOC)) ed.putInt(KEY_W_LOC, clampWeight(extras.getInt(KEY_W_LOC, 20)));
-        if (extras.containsKey(KEY_BLACKLIST)) ed.putString(KEY_BLACKLIST, extras.getString(KEY_BLACKLIST, ""));
-        ed.commit();
-        Log.i(TAG, "config updated");
+    /** 从本模块 UID 鉴权的 UsageStatsProvider 拉取权威配置并写入宿主私有偏好。 */
+    private static boolean pullAuthoritativeConfig() {
+        Context ctx = sAppCtx;
+        if (ctx == null) return false;
+        try {
+            Bundle res = ctx.getContentResolver().call(
+                    UsageStatsProvider.CONTENT_URI, UsageStatsProvider.METHOD_GET_CONFIG, null, null);
+            if (res == null || !res.getBoolean(UsageStatsProvider.EXTRA_OK, false)) {
+                return false;
+            }
+            SharedPreferences.Editor ed = getPrefs().edit();
+            ed.putBoolean(KEY_ENABLE_REC, res.getBoolean(KEY_ENABLE_REC, true));
+            ed.putBoolean(KEY_BLOCK_ADS, res.getBoolean(KEY_BLOCK_ADS, true));
+            ed.putBoolean(KEY_ENABLE_RANK, res.getBoolean(KEY_ENABLE_RANK, true));
+            ed.putBoolean(KEY_BLOCK_NOTIFY_PIN, res.getBoolean(KEY_BLOCK_NOTIFY_PIN, true));
+            ed.putBoolean(KEY_ENABLE_GOOGLE_ENGINE, res.getBoolean(KEY_ENABLE_GOOGLE_ENGINE, true));
+            ed.putBoolean(KEY_ENABLE_GOOGLE_BROWSER, res.getBoolean(KEY_ENABLE_GOOGLE_BROWSER, true));
+            ed.putBoolean(KEY_BLOCK_H5_SUGGEST, res.getBoolean(KEY_BLOCK_H5_SUGGEST, true));
+            ed.putInt(KEY_W_RECENCY, clampWeight(res.getInt(KEY_W_RECENCY, 35)));
+            ed.putInt(KEY_W_FREQ, clampWeight(res.getInt(KEY_W_FREQ, 20)));
+            ed.putInt(KEY_W_SLOT, clampWeight(res.getInt(KEY_W_SLOT, 25)));
+            ed.putInt(KEY_W_LOC, clampWeight(res.getInt(KEY_W_LOC, 20)));
+            ed.putString(KEY_BLACKLIST, res.getString(KEY_BLACKLIST, ""));
+            boolean ok = ed.commit();
+            Log.i(TAG, "config pulled from provider: ok=" + ok);
+            return ok;
+        } catch (Throwable t) {
+            Log.w(TAG, "pullAuthoritativeConfig failed: " + t.getMessage());
+            return false;
+        }
     }
 
     private static int clampWeight(int v) {
         return Math.max(0, Math.min(100, v));
     }
 
-    private static void replyState() {
+    private static void replyState(String nonce, boolean saveAck) {
         if (sAppCtx == null) return;
         try {
             SharedPreferences p = getPrefs();
@@ -575,21 +693,23 @@ public class MainHook implements IXposedHookLoadPackage {
             int hour = cal.get(Calendar.HOUR_OF_DAY);
             int dow = cal.get(Calendar.DAY_OF_WEEK);
             boolean weekday = (dow != Calendar.SATURDAY && dow != Calendar.SUNDAY);
-            String curLoc = sCollector != null ? sCollector.getCurrentLocationKey() : "";
+            RecSnapshot snap = sSnapshot;
+            String curLoc = !TextUtils.isEmpty(snap.locKey)
+                    ? snap.locKey
+                    : (sCollector != null ? sCollector.getCurrentLocationKey() : "");
 
-            List<SmartScoreEngine.RecScore> recs;
-            synchronized (sCacheLock) {
-                recs = new ArrayList<>(sCachedRecs);
+            Map<String, String> labelByPkg = new HashMap<>();
+            for (AppMeta m : snap.readyApps) {
+                labelByPkg.put(m.pkg, m.label);
             }
 
-            PackageManager pm = sAppCtx.getPackageManager();
             StringBuilder recPreview = new StringBuilder();
             int shown = 0;
-            for (SmartScoreEngine.RecScore rs : recs) {
+            for (SmartScoreEngine.RecScore rs : snap.recs) {
                 if (shown >= 12) break;
-                if (pm.getLaunchIntentForPackage(rs.pkg) == null) continue;
+                String label = labelByPkg.get(rs.pkg);
+                if (label == null) continue;
                 shown++;
-                String label = resolveAppLabel(pm, rs.pkg);
                 recPreview.append(String.format(Locale.US,
                         "%2d. %-10s %.2f [近%.2f 频%.2f 时%.2f 位%.2f | %d次]\n",
                         shown, truncate(label, 10), rs.total,
@@ -608,6 +728,10 @@ public class MainHook implements IXposedHookLoadPackage {
 
             Intent resp = new Intent(ACTION_STATE_RESULT);
             resp.setPackage(PKG_SELF);
+            if (!TextUtils.isEmpty(nonce)) {
+                resp.putExtra(EXTRA_QUERY_NONCE, nonce);
+            }
+            resp.putExtra(EXTRA_SAVE_ACK, saveAck);
             resp.putExtra(KEY_ENABLE_REC, p.getBoolean(KEY_ENABLE_REC, true));
             resp.putExtra(KEY_BLOCK_ADS, p.getBoolean(KEY_BLOCK_ADS, true));
             resp.putExtra(KEY_ENABLE_RANK, p.getBoolean(KEY_ENABLE_RANK, true));
@@ -694,24 +818,30 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void safeSetDouble(Object obj, String field, double val) {
+    private static boolean safeSetDouble(Object obj, String field, double val) {
         try {
             findField(obj.getClass(), field).setDouble(obj, val);
+            return true;
         } catch (Throwable ignored) {
+            return false;
         }
     }
 
-    private static void safeSetObject(Object obj, String field, Object val) {
+    private static boolean safeSetObject(Object obj, String field, Object val) {
         try {
             findField(obj.getClass(), field).set(obj, val);
+            return true;
         } catch (Throwable ignored) {
+            return false;
         }
     }
 
-    private static void safeSetBoolean(Object obj, String field, boolean val) {
+    private static boolean safeSetBoolean(Object obj, String field, boolean val) {
         try {
             findField(obj.getClass(), field).setBoolean(obj, val);
+            return true;
         } catch (Throwable ignored) {
+            return false;
         }
     }
 }

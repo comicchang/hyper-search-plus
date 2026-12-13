@@ -7,8 +7,8 @@ check: test-java test-unit test-immunity docs-check
 
 test-java:
 	@mkdir -p out/test-classes
-	@javac --release 11 -d out/test-classes src/com/local/qsbsmart/SmartScoreEngine.java tests/SmartScoreEngineTest.java
-	@java -cp out/test-classes com.local.qsbsmart.SmartScoreEngineTest
+	@javac --release 11 -d out/test-classes src/com/ooxxcc/qsbsmart/SmartScoreEngine.java tests/SmartScoreEngineTest.java
+	@java -cp out/test-classes com.ooxxcc.qsbsmart.SmartScoreEngineTest
 
 test-unit:
 	python3 -m unittest discover -s tests -p "test_*.py" -v

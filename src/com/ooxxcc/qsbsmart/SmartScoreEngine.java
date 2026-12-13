@@ -1,4 +1,4 @@
-package com.local.qsbsmart;
+package com.ooxxcc.qsbsmart;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -409,8 +409,8 @@ public final class SmartScoreEngine {
         double clampedRec = Math.max(0.0, Math.min(1.0, recScoreNorm));
         double personalScore = Math.min(650.0, clampedRec * 450.0
                 + Math.log1p(Math.max(0.0, app.localClickScore)) * 90.0);
-        double tieBreaker = Math.min(20.0, Math.max(0.0, app.origScore) * 0.2);
-        double finalScore = tier * 1000.0 + matchBonus + personalScore + tieBreaker;
+        // 清零云端原厂分影响，避免二次重排污染与云端热度干扰，同层严格按本地匹配度 + 个人使用分排序
+        double finalScore = tier * 1000.0 + matchBonus + personalScore;
         return new RankResult(tier, matchBonus, personalScore, finalScore, tierLabel);
     }
 
@@ -441,7 +441,7 @@ public final class SmartScoreEngine {
                 joined.append(parts[j]);
                 if (joined.length() >= qCompact.length()) {
                     if (joined.toString().startsWith(qCompact)) {
-                        return i == 0 || parts[i].startsWith(qCompact);
+                        return true;
                     }
                     break;
                 }

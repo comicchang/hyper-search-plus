@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the QsbSmartRank Xposed module APK (com.local.qsbsmart).
+# Build the QsbSmartRank Xposed module APK (com.ooxxcc.qsbsmart).
 # Toolchain: javac + AOSP prebuilts (android.jar, zipalign, d8)
 # + Android build-tools (aapt2, apksigner).
 set -euo pipefail

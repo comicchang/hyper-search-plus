@@ -1,4 +1,4 @@
-package com.local.qsbsmart;
+package com.ooxxcc.qsbsmart;
 
 import android.app.Activity;
 import android.content.Context;
@@ -223,9 +223,13 @@ final class GoogleSearchHook {
                 editor.putString(PREF_CURRENT_ENGINE, GOOGLE_ENGINE_NAME);
                 dirty = true;
             }
-            if (!prefs.getBoolean(PREF_ENGINE_CLICK_COUNT, false)) {
-                editor.putBoolean(PREF_ENGINE_CLICK_COUNT, true);
-                dirty = true;
+            try {
+                if (!prefs.getBoolean(PREF_ENGINE_CLICK_COUNT, false)) {
+                    editor.putBoolean(PREF_ENGINE_CLICK_COUNT, true);
+                    dirty = true;
+                }
+            } catch (ClassCastException ignored) {
+                // 宿主版本将 engine_click_count 改为数值型时跳过，避免阻断引擎写入
             }
             if (dirty) editor.apply();
             String sceneInfo = prefs.getString(PREF_CLIENT_SCENE_INFO, null);

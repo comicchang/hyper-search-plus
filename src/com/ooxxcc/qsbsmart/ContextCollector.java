@@ -1,4 +1,4 @@
-package com.local.qsbsmart;
+package com.ooxxcc.qsbsmart;
 
 import android.app.usage.UsageEvents;
 import android.app.usage.UsageStatsManager;
@@ -24,35 +24,40 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * 本地应用启动事件采集与持久化存储（运行在 com.android.quicksearchbox 进程内）：
- * 1. 增量拉取系统 UsageStatsManager.queryEvents()（首次回溯 14 天，后续每 5s 增量同步），
- *    捕获所有桌面/多任务/通知栏启动事件，不再局限于全局搜索内点击。
- * 2. 对近 5 分钟内新产生的启动事件自动附加当前零耗电位置标签（Wi-Fi SSID+BSSID 前缀，
- *    无 Wi-Fi 时读 PASSIVE_PROVIDER 30 分钟内缓存粗网格，兜底 "mobile"）。
- * 3. SQLite 仅保留近 14 天、最多 8000 条记录，读写耗时 < 5ms。
+ * 本地应用启动事件采集与持久化存储（运行在 com.android.quicksearchbox 进程的工作线程内）：
+ * 1. 增量拉取系统 UsageStatsManager.queryEvents()（首次回溯 14 天，后续每 5s 增量同步）；
+ * 2. 跨批次保持 8 秒同包去重状态（直接查询与 Provider 回退双通道一致）；
+ * 3. 清空历史样本持久化 clear_cutoff_ts，从清空时刻重新学习，不再立刻重导 14 天旧历史；
+ * 4. SQLite 仅保留近 14 天、最多 8000 条记录。
  */
 public final class ContextCollector {
 
     private static final String TAG = MainHook.TAG;
     private static final String DB_NAME = "qsb_smart_usage.db";
-    private static final int DB_VERSION = 1;
+    private static final int DB_VERSION = 2;
     private static final String TABLE = "launch_events";
+    private static final String META_TABLE = "collector_meta";
+    private static final String META_CLEAR_CUTOFF = "clear_cutoff_ts";
 
     private static final long FOURTEEN_DAYS_MS = 14L * 24L * 3600L * 1000L;
     private static final long MIN_SYNC_INTERVAL_MS = 5000L;
+    private static final long DEDUP_WINDOW_MS = 8000L;
     private static final long RECENT_LOC_WINDOW_MS = 5L * 60L * 1000L;
     private static final long PASSIVE_LOC_MAX_AGE_MS = 30L * 60L * 1000L;
     private static final int MAX_ROWS = 8000;
-    private static final int EVENT_ACTIVITY_RESUMED = 1; // UsageEvents.Event.ACTIVITY_RESUMED / MOVE_TO_FOREGROUND
+    private static final int EVENT_ACTIVITY_RESUMED = 1;
 
     private final Context mAppCtx;
     private final DbHelper mDbHelper;
     private long mLastSyncWallMs = 0L;
     private long mLastSyncedEventTs = 0L;
-    private String mLastKnownLocKey = "";
-    private int mTotalEvents = 0;
-    private int mLocTaggedEvents = 0;
-    private boolean mUsageStatsAvailable = false;
+    private long mClearCutoffTs = 0L;
+    private String mLastAcceptedPkg = "";
+    private long mLastAcceptedTs = 0L;
+    private volatile String mLastKnownLocKey = "";
+    private volatile int mTotalEvents = 0;
+    private volatile int mLocTaggedEvents = 0;
+    private volatile boolean mUsageStatsAvailable = false;
 
     private static final class DbHelper extends SQLiteOpenHelper {
         DbHelper(Context ctx) {
@@ -71,37 +76,62 @@ public final class ContextCollector {
                     + ")");
             db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_pkg_ts ON " + TABLE + "(pkg, ts)");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_ts ON " + TABLE + "(ts)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS " + META_TABLE + " ("
+                    + "k TEXT PRIMARY KEY,"
+                    + "v INTEGER NOT NULL"
+                    + ")");
         }
 
         @Override
         public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-            // 暂无需迁移
+            if (oldVersion < 2) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS " + META_TABLE + " ("
+                        + "k TEXT PRIMARY KEY,"
+                        + "v INTEGER NOT NULL"
+                        + ")");
+            }
         }
     }
 
     public ContextCollector(Context appCtx) {
         this.mAppCtx = appCtx.getApplicationContext();
         this.mDbHelper = new DbHelper(this.mAppCtx);
-        initLastSyncedTs();
+        initStatsFromDb();
     }
 
-    private void initLastSyncedTs() {
+    private void initStatsFromDb() {
         try {
             SQLiteDatabase db = mDbHelper.getReadableDatabase();
-            try (Cursor c = db.rawQuery("SELECT MAX(ts), COUNT(*), SUM(CASE WHEN loc_key != '' THEN 1 ELSE 0 END) FROM " + TABLE, null)) {
+            try (Cursor c = db.rawQuery(
+                    "SELECT MAX(ts), COUNT(*), SUM(CASE WHEN loc_key != '' THEN 1 ELSE 0 END) FROM " + TABLE, null)) {
                 if (c.moveToFirst()) {
-                    mLastSyncedEventTs = c.isNull(0) ? 0L : c.getLong(0);
+                    long maxDbTs = c.isNull(0) ? 0L : c.getLong(0);
+                    mLastSyncedEventTs = Math.max(mLastSyncedEventTs, maxDbTs);
                     mTotalEvents = c.getInt(1);
                     mLocTaggedEvents = c.isNull(2) ? 0 : c.getInt(2);
                 }
             }
+            try (Cursor mc = db.rawQuery(
+                    "SELECT v FROM " + META_TABLE + " WHERE k = ?", new String[]{META_CLEAR_CUTOFF})) {
+                if (mc.moveToFirst()) {
+                    mClearCutoffTs = mc.getLong(0);
+                    mLastSyncedEventTs = Math.max(mLastSyncedEventTs, mClearCutoffTs);
+                }
+            }
+            try (Cursor lc = db.rawQuery(
+                    "SELECT pkg, ts FROM " + TABLE + " ORDER BY ts DESC LIMIT 1", null)) {
+                if (lc.moveToFirst()) {
+                    mLastAcceptedPkg = lc.getString(0);
+                    mLastAcceptedTs = lc.getLong(1);
+                }
+            }
         } catch (Throwable t) {
-            Log.w(TAG, "initLastSyncedTs failed: " + t.getMessage());
+            Log.w(TAG, "initStatsFromDb failed: " + t.getMessage());
         }
     }
 
     /**
-     * 增量从系统 UsageStatsManager 同步启动事件。
+     * 增量从系统 UsageStatsManager 同步启动事件（由 MainHook 串行工作线程调用）。
      */
     public synchronized void syncIfNeeded(boolean force) {
         long now = System.currentTimeMillis();
@@ -111,9 +141,9 @@ public final class ContextCollector {
         mLastSyncWallMs = now;
         mLastKnownLocKey = resolveCurrentLocationKey(mAppCtx);
 
-        long startTs = mLastSyncedEventTs > 0
-                ? Math.max(mLastSyncedEventTs + 1L, now - FOURTEEN_DAYS_MS)
-                : (now - FOURTEEN_DAYS_MS);
+        long floorTs = Math.max(now - FOURTEEN_DAYS_MS, mClearCutoffTs);
+        // 与上批保留 1ms 重叠（避免同毫秒事件被 +1ms 跳过），依赖 idx_pkg_ts 唯一约束去重
+        long startTs = mLastSyncedEventTs > 0 ? Math.max(mLastSyncedEventTs, floorTs) : floorTs;
         if (startTs >= now) {
             return;
         }
@@ -128,8 +158,6 @@ public final class ContextCollector {
             UsageEvents events = (usm != null) ? usm.queryEvents(startTs, now) : null;
             if (events != null) {
                 UsageEvents.Event ev = new UsageEvents.Event();
-                String prevPkg = "";
-                long prevTs = 0L;
                 Calendar cal = Calendar.getInstance();
                 while (events.hasNextEvent()) {
                     events.getNextEvent(ev);
@@ -139,13 +167,12 @@ public final class ContextCollector {
                     }
                     String pkg = ev.getPackageName();
                     long ts = ev.getTimeStamp();
-                    if (TextUtils.isEmpty(pkg)) continue;
-                    // 去重：同一应用 8 秒内的连续 Activity 切换记作一次使用
-                    if (pkg.equals(prevPkg) && (ts - prevTs) < 8000L) {
+                    if (TextUtils.isEmpty(pkg) || ts < floorTs) continue;
+                    if (isDuplicateRecent(pkg, ts)) {
                         continue;
                     }
-                    prevPkg = pkg;
-                    prevTs = ts;
+                    mLastAcceptedPkg = pkg;
+                    mLastAcceptedTs = ts;
                     if (ts > maxTs) maxTs = ts;
 
                     cal.setTimeInMillis(ts);
@@ -165,7 +192,6 @@ public final class ContextCollector {
             Log.e(TAG, "syncIfNeeded direct error", t);
         }
 
-        // Android 17+ 宿主未声明 PACKAGE_USAGE_STATS 时回退到本模块合法授权的 UsageStatsProvider
         boolean providerOk = false;
         if (!directOk) {
             try {
@@ -184,7 +210,12 @@ public final class ContextCollector {
                         for (int i = 0; i < n; i++) {
                             String pkg = pkgs[i];
                             long ts = tss[i];
-                            if (TextUtils.isEmpty(pkg)) continue;
+                            if (TextUtils.isEmpty(pkg) || ts < floorTs) continue;
+                            if (isDuplicateRecent(pkg, ts)) {
+                                continue;
+                            }
+                            mLastAcceptedPkg = pkg;
+                            mLastAcceptedTs = ts;
                             if (ts > maxTs) maxTs = ts;
                             cal.setTimeInMillis(ts);
                             int hour = cal.get(Calendar.HOUR_OF_DAY);
@@ -217,16 +248,18 @@ public final class ContextCollector {
                         cv.put("loc_key", item.locKey);
                         db.insertWithOnConflict(TABLE, null, cv, SQLiteDatabase.CONFLICT_IGNORE);
                     }
-                    // 清理 14 天以前过期数据
                     long cutoff = now - FOURTEEN_DAYS_MS;
                     db.delete(TABLE, "ts < ?", new String[]{String.valueOf(cutoff)});
                     db.setTransactionSuccessful();
                 } finally {
                     db.endTransaction();
                 }
-                trimOverflowRows(db);
-                mLastSyncedEventTs = maxTs;
-                initLastSyncedTs();
+                mLastSyncedEventTs = Math.max(mLastSyncedEventTs, maxTs);
+                initStatsFromDb();
+                if (mTotalEvents > MAX_ROWS) {
+                    trimOverflowRows(db);
+                    initStatsFromDb();
+                }
                 Log.i(TAG, "synced " + batch.size() + " launch events (" + (providerOk ? "provider" : "direct")
                         + "), total=" + mTotalEvents + " locTagged=" + mLocTaggedEvents + " curLoc=" + mLastKnownLocKey);
             } catch (Throwable t) {
@@ -235,39 +268,16 @@ public final class ContextCollector {
         }
     }
 
-    /**
-     * 手动补充记录一次即时启动（例如在全局搜索中点击打开某应用时），附带精确当前位置标签。
-     */
-    public synchronized void recordDirectLaunch(String pkg) {
-        if (TextUtils.isEmpty(pkg)) return;
-        try {
-            long now = System.currentTimeMillis();
-            mLastKnownLocKey = resolveCurrentLocationKey(mAppCtx);
-            Calendar cal = Calendar.getInstance();
-            cal.setTimeInMillis(now);
-            int hour = cal.get(Calendar.HOUR_OF_DAY);
-            int dow = cal.get(Calendar.DAY_OF_WEEK);
-            boolean isWeekday = (dow != Calendar.SATURDAY && dow != Calendar.SUNDAY);
-
-            SQLiteDatabase db = mDbHelper.getWritableDatabase();
-            ContentValues cv = new ContentValues();
-            cv.put("pkg", pkg);
-            cv.put("ts", now);
-            cv.put("hour", hour);
-            cv.put("weekday", isWeekday ? 1 : 0);
-            cv.put("loc_key", mLastKnownLocKey);
-            db.insertWithOnConflict(TABLE, null, cv, SQLiteDatabase.CONFLICT_IGNORE);
-            mTotalEvents++;
-            if (!mLastKnownLocKey.isEmpty()) mLocTaggedEvents++;
-        } catch (Throwable t) {
-            Log.w(TAG, "recordDirectLaunch failed: " + t.getMessage());
-        }
+    private boolean isDuplicateRecent(String pkg, long ts) {
+        return pkg.equals(mLastAcceptedPkg)
+                && ts >= mLastAcceptedTs
+                && (ts - mLastAcceptedTs) < DEDUP_WINDOW_MS;
     }
 
     public synchronized List<SmartScoreEngine.LaunchEvent> loadRecentEvents() {
         List<SmartScoreEngine.LaunchEvent> list = new ArrayList<>();
         try {
-            long cutoff = System.currentTimeMillis() - FOURTEEN_DAYS_MS;
+            long cutoff = Math.max(System.currentTimeMillis() - FOURTEEN_DAYS_MS, mClearCutoffTs);
             SQLiteDatabase db = mDbHelper.getReadableDatabase();
             try (Cursor c = db.query(TABLE,
                     new String[]{"pkg", "ts", "hour", "weekday", "loc_key"},
@@ -289,11 +299,26 @@ public final class ContextCollector {
         return list;
     }
 
+    /** 清空全部本地样本并将学习起点推进至当前时刻，不再立刻重导 14 天旧历史。 */
     public synchronized void clearAllEvents() {
         try {
+            long now = System.currentTimeMillis();
             SQLiteDatabase db = mDbHelper.getWritableDatabase();
-            db.delete(TABLE, null, null);
-            mLastSyncedEventTs = 0L;
+            db.beginTransaction();
+            try {
+                db.delete(TABLE, null, null);
+                ContentValues cv = new ContentValues();
+                cv.put("k", META_CLEAR_CUTOFF);
+                cv.put("v", now);
+                db.insertWithOnConflict(META_TABLE, null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+            mClearCutoffTs = now;
+            mLastSyncedEventTs = now;
+            mLastAcceptedPkg = "";
+            mLastAcceptedTs = 0L;
             mTotalEvents = 0;
             mLocTaggedEvents = 0;
         } catch (Throwable t) {
@@ -301,8 +326,8 @@ public final class ContextCollector {
         }
     }
 
+    /** 返回最近一次 sync 解析的位置键（同一刷新周期内不重复触发系统查询）。 */
     public String getCurrentLocationKey() {
-        mLastKnownLocKey = resolveCurrentLocationKey(mAppCtx);
         return mLastKnownLocKey;
     }
 
@@ -325,12 +350,6 @@ public final class ContextCollector {
         }
     }
 
-    /**
-     * 零耗电上下文位置识别：
-     * 1. Wi-Fi 连接时取 SSID + BSSID 前 4 段（支持公司多 AP 漫游匹配，不暴露完整 MAC）。
-     * 2. 无 Wi-Fi 时优先读 PASSIVE_PROVIDER 30 分钟内缓存位置，量化为 ~500m 网格。
-     * 3. 蜂窝在线但无定位缓存时返回 "mobile"，离线返回 ""。
-     */
     @SuppressWarnings("deprecation")
     public static String resolveCurrentLocationKey(Context ctx) {
         try {
@@ -378,7 +397,6 @@ public final class ContextCollector {
                     }
                 } catch (Throwable ignored) {
                 }
-                // 有 Wi-Fi 但未授定位权限读不到 SSID，退回被动地理网格或 "wifi:unknown"
                 String geo = resolvePassiveGeoGrid(ctx);
                 return !geo.isEmpty() ? geo : "wifi:connected";
             }
@@ -405,7 +423,6 @@ public final class ContextCollector {
             if (ageMs < 0 || ageMs > PASSIVE_LOC_MAX_AGE_MS) {
                 return "";
             }
-            // 1 度约 111km，乘 200 量化到约 550m 粗网格
             int latBucket = (int) Math.round(loc.getLatitude() * 200.0);
             int lonBucket = (int) Math.round(loc.getLongitude() * 200.0);
             return "geo:" + latBucket + "," + lonBucket;

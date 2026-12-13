@@ -1,10 +1,11 @@
-package com.local.qsbsmart;
+package com.ooxxcc.qsbsmart;
 
 import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -21,12 +22,12 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.UUID;
+
 /**
- * HyperSearchPlus 模块化配置界面（参考 Leekin2/XApps / HyperOS Miuix 风格）：
- * - 支持 跟随系统 / 浅色 / 深色 三态主题切换；
- * - 模块 1：Google 网页搜索 + 默认浏览器直达 + 本地屏蔽 H5 云联想；
- * - 模块 2：去云推本地 Spotlight 推荐 + 6 级前缀优先重排 + 4 维权重 + 黑名单；
- * - 诊断面板：实时 Top-12 打分、搜索重排轨迹与云联想拦截计数。
+ * HyperSearchPlus 模块化配置界面（HyperOS Miuix 风格）：
+ * - 本地私有 SharedPreferences 为配置权威源，保存后以无负载广播触发宿主拉取；
+ * - 状态回包严格校验 query_nonce，仅在首次加载或保存确认时同步控件，不覆盖用户未保存编辑。
  */
 public class ConfigActivity extends Activity {
 
@@ -49,13 +50,21 @@ public class ConfigActivity extends Activity {
     private TextView mRecPreview;
     private TextView mTraceView;
     private boolean mRegistered = false;
+    private boolean mFormHydrated = false;
+    private String mExpectedNonce = "";
+    private String mPendingSaveNonce = "";
 
     private final BroadcastReceiver mReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (intent != null && MainHook.ACTION_STATE_RESULT.equals(intent.getAction())) {
-                renderState(intent);
+            if (intent == null || !MainHook.ACTION_STATE_RESULT.equals(intent.getAction())) {
+                return;
             }
+            String nonce = intent.getStringExtra(MainHook.EXTRA_QUERY_NONCE);
+            if (mExpectedNonce.isEmpty() || !mExpectedNonce.equals(nonce)) {
+                return;
+            }
+            renderState(intent, nonce);
         }
     };
 
@@ -65,6 +74,7 @@ public class ConfigActivity extends Activity {
         ui = HyperUi.of(this);
         ui.applyWindow(this);
         buildUi();
+        loadLocalUiConfig();
     }
 
     @Override
@@ -81,8 +91,9 @@ public class ConfigActivity extends Activity {
         }
         if (UsageStatsProvider.hasUsageStatsPermission(this)) {
             sendQsbAction(MainHook.ACTION_FORCE_SYNC);
+        } else {
+            sendQsbAction(MainHook.ACTION_QUERY_STATE);
         }
-        sendQsbAction(MainHook.ACTION_QUERY_STATE);
     }
 
     @Override
@@ -100,7 +111,6 @@ public class ConfigActivity extends Activity {
         page.setBackgroundColor(ui.bg);
         page.setPadding(ui.dp(16), ui.dp(20), ui.dp(16), ui.dp(28));
 
-        // HyperOS 大标题页眉 + 主题切换 + 状态胶囊
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -123,7 +133,7 @@ public class ConfigActivity extends Activity {
         header.addView(themeBtn, tlp);
 
         TextView restartPill = ui.pill("重启", ui.accentSoft, ui.accent);
-        restartPill.setOnClickListener(v -> HyperUi.restartScopedApps(this, restartPill, null, () -> {
+        restartPill.setOnClickListener(v -> HyperUi.restartScopedApps(this, restartPill, this::persistLocalConfig, () -> {
             if (mStatusBadge != null) {
                 mStatusBadge.postDelayed(() -> sendQsbAction(MainHook.ACTION_QUERY_STATE), 900L);
             }
@@ -138,7 +148,6 @@ public class ConfigActivity extends Activity {
         header.addView(mStatusBadge);
         page.addView(header, ui.lpMatchWrap(0, 12));
 
-        // 卡片 0：运行状态与 3 步引导
         LinearLayout statusCard = ui.card();
         statusCard.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
         mStatusBody = ui.text("正在连接全局搜索进程（com.android.quicksearchbox）…", 13, ui.text, false);
@@ -158,7 +167,7 @@ public class ConfigActivity extends Activity {
         statusCard.addView(guide, ui.lpMatchWrap(0, 8));
 
         TextView restartBtn = ui.secondaryButton("重启作用域应用（全局搜索）");
-        restartBtn.setOnClickListener(v -> HyperUi.restartScopedApps(this, restartBtn, null, () -> {
+        restartBtn.setOnClickListener(v -> HyperUi.restartScopedApps(this, restartBtn, this::persistLocalConfig, () -> {
             if (mStatusBadge != null) {
                 mStatusBadge.postDelayed(() -> sendQsbAction(MainHook.ACTION_QUERY_STATE), 900L);
             }
@@ -166,14 +175,13 @@ public class ConfigActivity extends Activity {
         statusCard.addView(restartBtn);
         page.addView(statusCard);
 
-        // 分组 1：Google 网页搜索与联想拦截（独立模块化开关）
         page.addView(ui.sectionHeader("Google 网页搜索与联想拦截"));
         LinearLayout googleCard = ui.card();
         mSwGoogleEngine = new Switch(this);
         mSwGoogleEngine.setChecked(true);
         googleCard.addView(ui.switchRow("G", ui.accent,
                 "默认切换为 Google 搜索引擎",
-                "自动注入并锁定 Google，内置防写盘守卫", mSwGoogleEngine));
+                "自动注入并锁定 Google；关闭后重启全局搜索彻底还原", mSwGoogleEngine));
         googleCard.addView(ui.divider());
 
         mSwGoogleBrowser = new Switch(this);
@@ -190,7 +198,6 @@ public class ConfigActivity extends Activity {
                 "拦截 /searchapi/gsSugword，不上传搜索词", mSwBlockH5Suggest));
         page.addView(googleCard);
 
-        // 分组 2：本地智能推荐与前缀优先
         page.addView(ui.sectionHeader("本地 Spotlight 推荐与搜索排序"));
         LinearLayout smartCard = ui.card();
         mSwRec = new Switch(this);
@@ -211,7 +218,7 @@ public class ConfigActivity extends Activity {
         mSwRank.setChecked(true);
         smartCard.addView(ui.switchRow("↑", 0xFF06B6D4,
                 "搜索结果严格前缀优先",
-                "6 级硬分层：如搜 in 时 Ingress 永远排在 Gemini 前", mSwRank));
+                "6 级硬分层（清零云端热度）：如搜 in 时 Ingress 永远排在 Gemini 前", mSwRank));
         smartCard.addView(ui.divider());
 
         mSwNotify = new Switch(this);
@@ -221,7 +228,6 @@ public class ConfigActivity extends Activity {
                 "防止偶发通知把高频常用 App 顶出前排", mSwNotify));
         page.addView(smartCard);
 
-        // 分组 3：权重与黑名单
         page.addView(ui.sectionHeader("推荐权重与黑名单"));
         LinearLayout tuneCard = ui.card();
         tuneCard.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
@@ -244,7 +250,7 @@ public class ConfigActivity extends Activity {
         mEtBlacklist.setBackground(ui.rounded(ui.surface, 0, 12));
         tuneCard.addView(mEtBlacklist, ui.lpMatchWrap(0, 14));
 
-        TextView saveBtn = ui.primaryButton("保存并立即生效");
+        TextView saveBtn = ui.primaryButton("保存并同步到全局搜索");
         saveBtn.setOnClickListener(v -> saveConfig());
         tuneCard.addView(saveBtn, ui.lpMatchWrap(0, 8));
 
@@ -259,10 +265,10 @@ public class ConfigActivity extends Activity {
         op1.rightMargin = ui.dp(8);
         opRow.addView(syncBtn, op1);
 
-        TextView clearBtn = ui.secondaryButton("清空历史样本");
+        TextView clearBtn = ui.secondaryButton("清空样本重新学习");
         clearBtn.setOnClickListener(v -> {
             sendQsbAction(MainHook.ACTION_CLEAR_DATA);
-            Toast.makeText(this, "已清空本地样本并重新同步", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "已清空历史样本，将从当前时刻起重新学习", Toast.LENGTH_SHORT).show();
         });
         LinearLayout.LayoutParams op2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         op2.leftMargin = ui.dp(8);
@@ -270,7 +276,6 @@ public class ConfigActivity extends Activity {
         tuneCard.addView(opRow);
         page.addView(tuneCard);
 
-        // 分组 4：实时诊断面板
         page.addView(ui.sectionHeader("实时诊断（Top-12 推荐与重排轨迹）"));
         LinearLayout diagCard = ui.card();
         diagCard.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
@@ -317,7 +322,46 @@ public class ConfigActivity extends Activity {
         return et;
     }
 
-    private void renderState(Intent i) {
+    private void loadLocalUiConfig() {
+        SharedPreferences p = getSharedPreferences(UsageStatsProvider.UI_CONFIG_PREF, Context.MODE_PRIVATE);
+        if (!p.getBoolean(UsageStatsProvider.KEY_HAS_SAVED, false)) {
+            return;
+        }
+        mSwGoogleEngine.setChecked(p.getBoolean(MainHook.KEY_ENABLE_GOOGLE_ENGINE, true));
+        mSwGoogleBrowser.setChecked(p.getBoolean(MainHook.KEY_ENABLE_GOOGLE_BROWSER, true));
+        mSwBlockH5Suggest.setChecked(p.getBoolean(MainHook.KEY_BLOCK_H5_SUGGEST, true));
+        mSwRec.setChecked(p.getBoolean(MainHook.KEY_ENABLE_REC, true));
+        mSwAds.setChecked(p.getBoolean(MainHook.KEY_BLOCK_ADS, true));
+        mSwRank.setChecked(p.getBoolean(MainHook.KEY_ENABLE_RANK, true));
+        mSwNotify.setChecked(p.getBoolean(MainHook.KEY_BLOCK_NOTIFY_PIN, true));
+        mEtRecency.setText(String.valueOf(p.getInt(MainHook.KEY_W_RECENCY, 35)));
+        mEtFreq.setText(String.valueOf(p.getInt(MainHook.KEY_W_FREQ, 20)));
+        mEtSlot.setText(String.valueOf(p.getInt(MainHook.KEY_W_SLOT, 25)));
+        mEtLoc.setText(String.valueOf(p.getInt(MainHook.KEY_W_LOC, 20)));
+        mEtBlacklist.setText(p.getString(MainHook.KEY_BLACKLIST, ""));
+        mFormHydrated = true;
+    }
+
+    private void persistLocalConfig() {
+        SharedPreferences.Editor ed = getSharedPreferences(
+                UsageStatsProvider.UI_CONFIG_PREF, Context.MODE_PRIVATE).edit();
+        ed.putBoolean(UsageStatsProvider.KEY_HAS_SAVED, true);
+        ed.putBoolean(MainHook.KEY_ENABLE_GOOGLE_ENGINE, mSwGoogleEngine.isChecked());
+        ed.putBoolean(MainHook.KEY_ENABLE_GOOGLE_BROWSER, mSwGoogleBrowser.isChecked());
+        ed.putBoolean(MainHook.KEY_BLOCK_H5_SUGGEST, mSwBlockH5Suggest.isChecked());
+        ed.putBoolean(MainHook.KEY_ENABLE_REC, mSwRec.isChecked());
+        ed.putBoolean(MainHook.KEY_BLOCK_ADS, mSwAds.isChecked());
+        ed.putBoolean(MainHook.KEY_ENABLE_RANK, mSwRank.isChecked());
+        ed.putBoolean(MainHook.KEY_BLOCK_NOTIFY_PIN, mSwNotify.isChecked());
+        ed.putInt(MainHook.KEY_W_RECENCY, clampWeight(parseInt(mEtRecency.getText().toString(), 35)));
+        ed.putInt(MainHook.KEY_W_FREQ, clampWeight(parseInt(mEtFreq.getText().toString(), 20)));
+        ed.putInt(MainHook.KEY_W_SLOT, clampWeight(parseInt(mEtSlot.getText().toString(), 25)));
+        ed.putInt(MainHook.KEY_W_LOC, clampWeight(parseInt(mEtLoc.getText().toString(), 20)));
+        ed.putString(MainHook.KEY_BLACKLIST, mEtBlacklist.getText().toString().trim());
+        ed.commit();
+    }
+
+    private void renderState(Intent i, String nonce) {
         boolean usageOk = i.getBooleanExtra("usage_ok", false);
         boolean selfGranted = UsageStatsProvider.hasUsageStatsPermission(this);
         int totalEvents = i.getIntExtra("total_events", 0);
@@ -336,19 +380,30 @@ public class ConfigActivity extends Activity {
                 + "\n本地样本：" + totalEvents + " 条（含场景 " + locEvents + " 条） · 已拦云联想 " + blockedH5 + " 次"
                 + "\n当前场景：" + (curSlot != null ? curSlot : "-") + " · " + (curLoc != null ? curLoc : "-"));
 
-        mSwGoogleEngine.setChecked(i.getBooleanExtra(MainHook.KEY_ENABLE_GOOGLE_ENGINE, true));
-        mSwGoogleBrowser.setChecked(i.getBooleanExtra(MainHook.KEY_ENABLE_GOOGLE_BROWSER, true));
-        mSwBlockH5Suggest.setChecked(i.getBooleanExtra(MainHook.KEY_BLOCK_H5_SUGGEST, true));
-        mSwRec.setChecked(i.getBooleanExtra(MainHook.KEY_ENABLE_REC, true));
-        mSwAds.setChecked(i.getBooleanExtra(MainHook.KEY_BLOCK_ADS, true));
-        mSwRank.setChecked(i.getBooleanExtra(MainHook.KEY_ENABLE_RANK, true));
-        mSwNotify.setChecked(i.getBooleanExtra(MainHook.KEY_BLOCK_NOTIFY_PIN, true));
-        mEtRecency.setText(String.valueOf(i.getIntExtra(MainHook.KEY_W_RECENCY, 35)));
-        mEtFreq.setText(String.valueOf(i.getIntExtra(MainHook.KEY_W_FREQ, 20)));
-        mEtSlot.setText(String.valueOf(i.getIntExtra(MainHook.KEY_W_SLOT, 25)));
-        mEtLoc.setText(String.valueOf(i.getIntExtra(MainHook.KEY_W_LOC, 20)));
-        String bl = i.getStringExtra(MainHook.KEY_BLACKLIST);
-        mEtBlacklist.setText(bl != null ? bl : "");
+        boolean isSaveAck = i.getBooleanExtra(MainHook.EXTRA_SAVE_ACK, false)
+                && !mPendingSaveNonce.isEmpty() && mPendingSaveNonce.equals(nonce);
+        if (isSaveAck) {
+            mPendingSaveNonce = "";
+            Toast.makeText(this, "宿主已确认配置生效", Toast.LENGTH_SHORT).show();
+        }
+
+        // 仅在首次尚未加载本地表单时从宿主回包水合控件，避免打断用户未保存的编辑
+        if (!mFormHydrated) {
+            mSwGoogleEngine.setChecked(i.getBooleanExtra(MainHook.KEY_ENABLE_GOOGLE_ENGINE, true));
+            mSwGoogleBrowser.setChecked(i.getBooleanExtra(MainHook.KEY_ENABLE_GOOGLE_BROWSER, true));
+            mSwBlockH5Suggest.setChecked(i.getBooleanExtra(MainHook.KEY_BLOCK_H5_SUGGEST, true));
+            mSwRec.setChecked(i.getBooleanExtra(MainHook.KEY_ENABLE_REC, true));
+            mSwAds.setChecked(i.getBooleanExtra(MainHook.KEY_BLOCK_ADS, true));
+            mSwRank.setChecked(i.getBooleanExtra(MainHook.KEY_ENABLE_RANK, true));
+            mSwNotify.setChecked(i.getBooleanExtra(MainHook.KEY_BLOCK_NOTIFY_PIN, true));
+            mEtRecency.setText(String.valueOf(i.getIntExtra(MainHook.KEY_W_RECENCY, 35)));
+            mEtFreq.setText(String.valueOf(i.getIntExtra(MainHook.KEY_W_FREQ, 20)));
+            mEtSlot.setText(String.valueOf(i.getIntExtra(MainHook.KEY_W_SLOT, 25)));
+            mEtLoc.setText(String.valueOf(i.getIntExtra(MainHook.KEY_W_LOC, 20)));
+            String bl = i.getStringExtra(MainHook.KEY_BLACKLIST);
+            mEtBlacklist.setText(bl != null ? bl : "");
+            mFormHydrated = true;
+        }
         String rec = i.getStringExtra("rec_preview");
         if (rec != null) mRecPreview.setText(rec);
         String tr = i.getStringExtra("search_traces");
@@ -356,22 +411,21 @@ public class ConfigActivity extends Activity {
     }
 
     private void saveConfig() {
-        Intent i = new Intent(MainHook.ACTION_UPDATE_CONFIG);
-        i.setPackage(MainHook.PKG_QSB);
-        i.putExtra(MainHook.KEY_ENABLE_GOOGLE_ENGINE, mSwGoogleEngine.isChecked());
-        i.putExtra(MainHook.KEY_ENABLE_GOOGLE_BROWSER, mSwGoogleBrowser.isChecked());
-        i.putExtra(MainHook.KEY_BLOCK_H5_SUGGEST, mSwBlockH5Suggest.isChecked());
-        i.putExtra(MainHook.KEY_ENABLE_REC, mSwRec.isChecked());
-        i.putExtra(MainHook.KEY_BLOCK_ADS, mSwAds.isChecked());
-        i.putExtra(MainHook.KEY_ENABLE_RANK, mSwRank.isChecked());
-        i.putExtra(MainHook.KEY_BLOCK_NOTIFY_PIN, mSwNotify.isChecked());
-        i.putExtra(MainHook.KEY_W_RECENCY, parseInt(mEtRecency.getText().toString(), 35));
-        i.putExtra(MainHook.KEY_W_FREQ, parseInt(mEtFreq.getText().toString(), 20));
-        i.putExtra(MainHook.KEY_W_SLOT, parseInt(mEtSlot.getText().toString(), 25));
-        i.putExtra(MainHook.KEY_W_LOC, parseInt(mEtLoc.getText().toString(), 20));
-        i.putExtra(MainHook.KEY_BLACKLIST, mEtBlacklist.getText().toString().trim());
-        sendBroadcast(i);
-        Toast.makeText(this, "配置已保存并生效", Toast.LENGTH_SHORT).show();
+        persistLocalConfig();
+        mFormHydrated = true;
+        final String nonce = sendQsbAction(MainHook.ACTION_UPDATE_CONFIG);
+        mPendingSaveNonce = nonce;
+        Toast.makeText(this, "已保存本地配置，等待全局搜索确认…", Toast.LENGTH_SHORT).show();
+        if (mStatusBadge != null) {
+            mStatusBadge.postDelayed(() -> {
+                if (nonce.equals(mPendingSaveNonce)) {
+                    mPendingSaveNonce = "";
+                    Toast.makeText(ConfigActivity.this,
+                            "已保存到本地（全局搜索当前未响应，请下拉或重启全局搜索加载）",
+                            Toast.LENGTH_LONG).show();
+                }
+            }, 2500L);
+        }
     }
 
     private void openUsageAccessSettings() {
@@ -388,10 +442,18 @@ public class ConfigActivity extends Activity {
         }
     }
 
-    private void sendQsbAction(String action) {
+    private String sendQsbAction(String action) {
+        String nonce = UUID.randomUUID().toString();
+        mExpectedNonce = nonce;
         Intent i = new Intent(action);
         i.setPackage(MainHook.PKG_QSB);
+        i.putExtra(MainHook.EXTRA_QUERY_NONCE, nonce);
         sendBroadcast(i);
+        return nonce;
+    }
+
+    private static int clampWeight(int v) {
+        return Math.max(0, Math.min(100, v));
     }
 
     private static int parseInt(String s, int def) {

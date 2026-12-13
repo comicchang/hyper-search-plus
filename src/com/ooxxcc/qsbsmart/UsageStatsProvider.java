@@ -1,4 +1,4 @@
-package com.local.qsbsmart;
+package com.ooxxcc.qsbsmart;
 
 import android.app.AppOpsManager;
 import android.app.usage.UsageEvents;
@@ -6,6 +6,8 @@ import android.app.usage.UsageStatsManager;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Binder;
@@ -14,28 +16,25 @@ import android.os.Bundle;
 import android.os.Process;
 import android.text.TextUtils;
 
-import java.util.ArrayList;
-import java.util.List;
-
 /**
- * 安全的本地使用统计代理 Provider（仅放行 com.android.quicksearchbox 与自身）：
- *
- * 根因背景：Android 17+ / HyperOS 4 要求进程必须在 Manifest 中显式声明
- * android.permission.PACKAGE_USAGE_STATS，否则 AppOpsService 会忽略对宿主
- * com.android.quicksearchbox 的 GET_USAGE_STATS 授权。
- * 本模块自身合法声明该权限并由用户在系统设置中授权后，通过此只读 Provider
- * 将去重后的近期前台启动事件同步给全局搜索进程内的 ContextCollector。
+ * 安全的本地使用统计与配置权威源 Provider（仅放行 com.android.quicksearchbox 与自身）：
+ * 1. METHOD_QUERY_EVENTS：以有界环形缓冲读取近期前台启动事件，避免大窗口全量装箱；
+ * 2. METHOD_GET_CONFIG：向全局搜索进程提供配置页持久化的权威配置快照，杜绝未鉴权广播篡改。
  */
 public class UsageStatsProvider extends ContentProvider {
 
-    public static final String AUTHORITY = "com.local.qsbsmart.usage";
+    public static final String AUTHORITY = "com.ooxxcc.qsbsmart.usage";
     public static final Uri CONTENT_URI = Uri.parse("content://" + AUTHORITY);
     public static final String METHOD_QUERY_EVENTS = "query_events";
+    public static final String METHOD_GET_CONFIG = "get_config";
     public static final String EXTRA_START_TS = "start_ts";
     public static final String EXTRA_END_TS = "end_ts";
     public static final String EXTRA_OK = "ok";
     public static final String EXTRA_PKGS = "pkgs";
     public static final String EXTRA_TS = "ts";
+
+    public static final String UI_CONFIG_PREF = "qsb_smart_ui_cfg";
+    public static final String KEY_HAS_SAVED = "_has_saved";
 
     private static final int EVENT_ACTIVITY_RESUMED = 1;
     private static final int MAX_BATCH = 4000;
@@ -64,20 +63,34 @@ public class UsageStatsProvider extends ContentProvider {
         }
     }
 
-    private boolean isCallerAllowed() {
+    private boolean isCallerAllowed(Context ctx) {
         int callingUid = Binder.getCallingUid();
         if (callingUid == Process.myUid()) return true;
+        if (ctx != null) {
+            try {
+                ApplicationInfo ai = ctx.getPackageManager().getApplicationInfo(MainHook.PKG_QSB, 0);
+                if (ai != null && ai.uid == callingUid) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         String caller = getCallingPackage();
         return MainHook.PKG_QSB.equals(caller) || MainHook.PKG_SELF.equals(caller);
     }
 
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
-        if (!METHOD_QUERY_EVENTS.equals(method)) return null;
-        if (!isCallerAllowed()) {
+        Context ctx = getContext();
+        if (!isCallerAllowed(ctx)) {
             throw new SecurityException("Unauthorized caller for UsageStatsProvider");
         }
-        Context ctx = getContext();
+        if (METHOD_GET_CONFIG.equals(method)) {
+            return readAuthoritativeConfig(ctx);
+        }
+        if (!METHOD_QUERY_EVENTS.equals(method)) {
+            return null;
+        }
         Bundle out = new Bundle();
         if (ctx == null || !hasUsageStatsPermission(ctx)) {
             out.putBoolean(EXTRA_OK, false);
@@ -104,8 +117,12 @@ public class UsageStatsProvider extends ContentProvider {
                 out.putBoolean(EXTRA_OK, false);
                 return out;
             }
-            List<String> pkgs = new ArrayList<>();
-            List<Long> tss = new ArrayList<>();
+            // 定长原始数组环形缓冲，保留最新 MAX_BATCH 条，避免无界列表与 Long 装箱
+            String[] ringPkgs = new String[MAX_BATCH];
+            long[] ringTs = new long[MAX_BATCH];
+            int writeIdx = 0;
+            int totalAccepted = 0;
+
             UsageEvents.Event ev = new UsageEvents.Event();
             String prevPkg = "";
             long prevTs = 0L;
@@ -118,18 +135,20 @@ public class UsageStatsProvider extends ContentProvider {
                 if (pkg.equals(prevPkg) && (ts - prevTs) < 8000L) continue;
                 prevPkg = pkg;
                 prevTs = ts;
-                pkgs.add(pkg);
-                tss.add(ts);
+                ringPkgs[writeIdx] = pkg;
+                ringTs[writeIdx] = ts;
+                writeIdx = (writeIdx + 1) % MAX_BATCH;
+                totalAccepted++;
             }
-            // 超出上限时保留最新 MAX_BATCH 条
-            int size = pkgs.size();
-            int offset = size > MAX_BATCH ? (size - MAX_BATCH) : 0;
-            int count = size - offset;
+
+            int count = Math.min(totalAccepted, MAX_BATCH);
             String[] pkgArr = new String[count];
             long[] tsArr = new long[count];
+            int startPos = totalAccepted > MAX_BATCH ? writeIdx : 0;
             for (int i = 0; i < count; i++) {
-                pkgArr[i] = pkgs.get(offset + i);
-                tsArr[i] = tss.get(offset + i);
+                int idx = (startPos + i) % MAX_BATCH;
+                pkgArr[i] = ringPkgs[idx];
+                tsArr[i] = ringTs[idx];
             }
             out.putBoolean(EXTRA_OK, true);
             out.putStringArray(EXTRA_PKGS, pkgArr);
@@ -139,6 +158,37 @@ public class UsageStatsProvider extends ContentProvider {
             out.putBoolean(EXTRA_OK, false);
             return out;
         }
+    }
+
+    private static Bundle readAuthoritativeConfig(Context ctx) {
+        Bundle out = new Bundle();
+        if (ctx == null) {
+            out.putBoolean(EXTRA_OK, false);
+            return out;
+        }
+        try {
+            SharedPreferences p = ctx.getSharedPreferences(UI_CONFIG_PREF, Context.MODE_PRIVATE);
+            if (!p.getBoolean(KEY_HAS_SAVED, false)) {
+                out.putBoolean(EXTRA_OK, false);
+                return out;
+            }
+            out.putBoolean(EXTRA_OK, true);
+            out.putBoolean(MainHook.KEY_ENABLE_REC, p.getBoolean(MainHook.KEY_ENABLE_REC, true));
+            out.putBoolean(MainHook.KEY_BLOCK_ADS, p.getBoolean(MainHook.KEY_BLOCK_ADS, true));
+            out.putBoolean(MainHook.KEY_ENABLE_RANK, p.getBoolean(MainHook.KEY_ENABLE_RANK, true));
+            out.putBoolean(MainHook.KEY_BLOCK_NOTIFY_PIN, p.getBoolean(MainHook.KEY_BLOCK_NOTIFY_PIN, true));
+            out.putBoolean(MainHook.KEY_ENABLE_GOOGLE_ENGINE, p.getBoolean(MainHook.KEY_ENABLE_GOOGLE_ENGINE, true));
+            out.putBoolean(MainHook.KEY_ENABLE_GOOGLE_BROWSER, p.getBoolean(MainHook.KEY_ENABLE_GOOGLE_BROWSER, true));
+            out.putBoolean(MainHook.KEY_BLOCK_H5_SUGGEST, p.getBoolean(MainHook.KEY_BLOCK_H5_SUGGEST, true));
+            out.putInt(MainHook.KEY_W_RECENCY, p.getInt(MainHook.KEY_W_RECENCY, 35));
+            out.putInt(MainHook.KEY_W_FREQ, p.getInt(MainHook.KEY_W_FREQ, 20));
+            out.putInt(MainHook.KEY_W_SLOT, p.getInt(MainHook.KEY_W_SLOT, 25));
+            out.putInt(MainHook.KEY_W_LOC, p.getInt(MainHook.KEY_W_LOC, 20));
+            out.putString(MainHook.KEY_BLACKLIST, p.getString(MainHook.KEY_BLACKLIST, ""));
+        } catch (Throwable t) {
+            out.putBoolean(EXTRA_OK, false);
+        }
+        return out;
     }
 
     @Override
