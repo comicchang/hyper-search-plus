@@ -22,15 +22,9 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.ooxxcc.evaui.EvaTelemetryViews.SectorTableView;
-import com.ooxxcc.evaui.EvaTelemetryViews.TacticalSliderRow;
-import com.ooxxcc.evaui.EvaTelemetryViews.TerminalLogView;
-import com.ooxxcc.evaui.EvaTelemetryViews.WaveformTraceView;
-import com.ooxxcc.evaui.EvaUi;
-
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.UUID;
+
+import com.ooxxcc.evaui.EvaUi;
 
 /**
  * HyperSearchPlus 模块化配置界面（HyperOS Miuix 风格）：
@@ -56,13 +50,7 @@ public class ConfigActivity extends Activity {
     private EditText mEtLoc;
     private EditText mEtBlacklist;
     private TextView mRecPreview;
-    private TerminalLogView mTraceView;
-    private WaveformTraceView mBarView;
-    private SectorTableView mRuleTable;
-    private TacticalSliderRow mSliderRec;
-    private TacticalSliderRow mSliderFreq;
-    private TacticalSliderRow mSliderSlot;
-    private TacticalSliderRow mSliderLoc;
+    private TextView mTraceView;
     private boolean mRegistered = false;
     private boolean mFormHydrated = false;
     private String mExpectedNonce = "";
@@ -327,30 +315,6 @@ public class ConfigActivity extends Activity {
         tuneCard.addView(opRow);
         page.addView(tuneCard);
 
-        page.addView(ui.sectionHeader("排序权重遥测", "RANK.TELEMETRY"));
-        LinearLayout rankCard = ui.card(ui.accent);
-        rankCard.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
-        mBarView = ui.waveformBars(new float[]{0.35f, 0.2f, 0.25f, 0.2f, 0.5f, 0.3f}, 0.85f);
-        mBarView.setEyebrow("WEIGHT DISTRIBUTION // 权重分布（前缀/拼音/首字母/模糊/频次/时段）");
-        rankCard.addView(mBarView, ui.lpMatchWrap(0, 8));
-
-        mSliderRec = ui.tacticalSlider("W.RECENCY // 最近权重", 0, 100, 5, weightFromEt(mEtRecency));
-        mSliderRec.setOnChange(v -> mEtRecency.setText(String.valueOf(v)));
-        rankCard.addView(mSliderRec);
-        mSliderFreq = ui.tacticalSlider("W.FREQ // 频次权重", 0, 100, 5, weightFromEt(mEtFreq));
-        mSliderFreq.setOnChange(v -> mEtFreq.setText(String.valueOf(v)));
-        rankCard.addView(mSliderFreq);
-        mSliderSlot = ui.tacticalSlider("W.SLOT // 时段权重", 0, 100, 5, weightFromEt(mEtSlot));
-        mSliderSlot.setOnChange(v -> mEtSlot.setText(String.valueOf(v)));
-        rankCard.addView(mSliderSlot);
-        mSliderLoc = ui.tacticalSlider("W.LOC // 位置权重", 0, 100, 5, weightFromEt(mEtLoc));
-        mSliderLoc.setOnChange(v -> mEtLoc.setText(String.valueOf(v)));
-        rankCard.addView(mSliderLoc, ui.lpMatchWrap(0, 8));
-
-        mRuleTable = ui.sectorTable("RULE", "TYPE", "STATE");
-        rankCard.addView(mRuleTable, ui.lpMatchWrap(0, 8));
-        page.addView(rankCard);
-
         page.addView(ui.sectionHeader("实时诊断", "TELEMETRY"));
         LinearLayout diagCard = ui.card();
         diagCard.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
@@ -361,9 +325,10 @@ public class ConfigActivity extends Activity {
         diagCard.addView(mRecPreview, ui.lpMatchWrap(0, 12));
 
         diagCard.addView(ui.mono("TRACE // 最近本地搜索重排记录", 10.5f, ui.accent, true), ui.lpMatchWrap(0, 6));
-        mTraceView = ui.terminalLog(8);
-        mTraceView.setLines(java.util.Arrays.asList("// 暂无搜索记录"));
-        diagCard.addView(mTraceView, ui.lpMatchWrap(0, 12));
+        mTraceView = ui.mono("// 暂无搜索记录", 10.5f, ui.muted, false);
+        mTraceView.setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10));
+        mTraceView.setBackground(ui.chamfer(ui.surface, ui.border, 4));
+        diagCard.addView(mTraceView);
         page.addView(diagCard);
 
         ScrollView scroll = new ScrollView(this);
@@ -480,44 +445,7 @@ public class ConfigActivity extends Activity {
         String rec = i.getStringExtra("rec_preview");
         if (rec != null) mRecPreview.setText(rec);
         String tr = i.getStringExtra("search_traces");
-        if (tr != null) {
-            mTraceView.setLines(new ArrayList<>(Arrays.asList(tr.split("\n"))));
-        }
-        float[] bars = new float[]{
-                clampWeight(i.getIntExtra(MainHook.KEY_W_RECENCY, 35)) / 100f,
-                clampWeight(i.getIntExtra(MainHook.KEY_W_FREQ, 20)) / 100f,
-                clampWeight(i.getIntExtra(MainHook.KEY_W_SLOT, 25)) / 100f,
-                clampWeight(i.getIntExtra(MainHook.KEY_W_LOC, 20)) / 100f,
-                i.getBooleanExtra(MainHook.KEY_ENABLE_RANK, true) ? 0.55f : 0.15f,
-                totalEvents > 0 ? Math.min(1f, locEvents / (float) totalEvents) : 0f
-        };
-        if (mBarView != null) mBarView.setBars(bars);
-        refreshRuleTable();
-    }
-
-    private void refreshRuleTable() {
-        if (mRuleTable == null) return;
-        mRuleTable.clearRows();
-        boolean usageOk = UsageStatsProvider.hasUsageStatsPermission(this);
-        mRuleTable.addRow(usageOk ? ui.green : ui.red, "usage.access", "PERM", usageOk ? "GRANTED" : "DENIED");
-        mRuleTable.addRow(mSwGoogleEngine.isChecked() ? ui.green : ui.muted,
-                "engine.lock", "QSB", mSwGoogleEngine.isChecked() ? "GOOGLE" : "STOCK");
-        mRuleTable.addRow(mSwRank.isChecked() ? ui.green : ui.muted,
-                "prefix.rank", "QSB", mSwRank.isChecked() ? "STRICT" : "OFF");
-        mRuleTable.addRow(mSwAds.isChecked() ? ui.green : ui.muted,
-                "ads.banner", "QSB", mSwAds.isChecked() ? "BLOCK" : "PASS");
-        mRuleTable.addRow(mSwBlockH5Suggest.isChecked() ? ui.green : ui.muted,
-                "h5.suggest", "NET", mSwBlockH5Suggest.isChecked() ? "BLOCK" : "PASS");
-        mRuleTable.addRow(mSwNotify.isChecked() ? ui.green : ui.muted,
-                "notify.pin", "QSB", mSwNotify.isChecked() ? "BLOCK" : "PASS");
-    }
-
-    private static int weightFromEt(EditText et) {
-        try {
-            return clampWeight(Integer.parseInt(et.getText().toString().trim()));
-        } catch (Exception e) {
-            return 0;
-        }
+        if (tr != null) mTraceView.setText(tr);
     }
 
     private void saveConfig() {
