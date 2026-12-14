@@ -6,7 +6,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
@@ -15,6 +14,7 @@ import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -31,7 +31,7 @@ import java.util.UUID;
  */
 public class ConfigActivity extends Activity {
 
-    private HyperUi ui;
+    private EvaUi ui;
     private TextView mStatusBadge;
     private TextView mStatusBody;
     private TextView mGrantBtn;
@@ -71,7 +71,7 @@ public class ConfigActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        ui = HyperUi.of(this);
+        ui = EvaUi.of(this);
         ui.applyWindow(this);
         buildUi();
         loadLocalUiConfig();
@@ -106,68 +106,104 @@ public class ConfigActivity extends Activity {
     }
 
     private void buildUi() {
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackgroundColor(ui.bg);
+        outer.setFitsSystemWindows(true);
+        outer.addView(ui.hazardBar(5));
+
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(ui.bg);
-        page.setPadding(ui.dp(16), ui.dp(20), ui.dp(16), ui.dp(28));
+        page.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(28));
+        ui.resetSectionCounter();
 
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout titleCol = new LinearLayout(this);
-        titleCol.setOrientation(LinearLayout.VERTICAL);
-        titleCol.addView(ui.text("全局搜索增强", 26, ui.text, true));
-        TextView sub = ui.text("HyperSearchPlus · Google 搜索 + 本地 Spotlight", 12, ui.muted, false);
-        sub.setPadding(0, ui.dp(3), 0, 0);
-        titleCol.addView(sub);
-        header.addView(titleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout telemetryRow = new LinearLayout(this);
+        telemetryRow.setOrientation(LinearLayout.HORIZONTAL);
+        telemetryRow.setGravity(Gravity.CENTER_VERTICAL);
+        telemetryRow.addView(ui.mono("MAGI-04 // QSB.SMART", 10f, ui.accent, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView themeBtn = ui.pill("主题：" + HyperUi.themeModeLabel(this), ui.surface, ui.text);
+        TextView themeBtn = ui.chip(EvaUi.themeModeLabel(this), ui.surface, ui.text, ui.borderBright);
         themeBtn.setOnClickListener(v -> {
-            HyperUi.cycleThemeMode(this);
+            EvaUi.cycleThemeMode(this);
             recreate();
         });
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tlp.rightMargin = ui.dp(6);
-        header.addView(themeBtn, tlp);
+        telemetryRow.addView(themeBtn, tlp);
 
-        TextView restartPill = ui.pill("重启", ui.accentSoft, ui.accent);
-        restartPill.setOnClickListener(v -> HyperUi.restartScopedApps(this, restartPill, this::persistLocalConfig, () -> {
+        TextView restartPill = ui.chip("REBOOT", ui.accentSoft, ui.accent, ui.accent);
+        restartPill.setOnClickListener(v -> EvaUi.restartScopedApps(this, restartPill, this::persistLocalConfig, () -> {
             if (mStatusBadge != null) {
                 mStatusBadge.postDelayed(() -> sendQsbAction(MainHook.ACTION_QUERY_STATE), 900L);
             }
         }));
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.rightMargin = ui.dp(6);
-        header.addView(restartPill, rlp);
+        telemetryRow.addView(restartPill, rlp);
 
-        mStatusBadge = ui.pill("连接中", ui.surface, ui.muted);
+        mStatusBadge = ui.chip("○ SYNCING", ui.surface, ui.muted, ui.border);
         mStatusBadge.setOnClickListener(v -> openUsageAccessSettings());
-        header.addView(mStatusBadge);
-        page.addView(header, ui.lpMatchWrap(0, 12));
+        telemetryRow.addView(mStatusBadge);
+        page.addView(telemetryRow, ui.lpMatchWrap(0, 10));
 
-        LinearLayout statusCard = ui.card();
-        statusCard.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
-        mStatusBody = ui.text("正在连接全局搜索进程（com.android.quicksearchbox）…", 13, ui.text, false);
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        View rail = new View(this);
+        rail.setBackgroundColor(ui.accent);
+        LinearLayout.LayoutParams railLp = new LinearLayout.LayoutParams(ui.dp(3), ui.dp(36));
+        railLp.rightMargin = ui.dp(10);
+        header.addView(rail, railLp);
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        TextView titleTv = ui.text("QSB.SMART", 23, ui.text, true);
+        if (Build.VERSION.SDK_INT >= 21) titleTv.setLetterSpacing(0.08f);
+        titleCol.addView(titleTv);
+        TextView sub = ui.mono("NERV SEARCH ENGINE // Google 锁定 + 本地 Spotlight 重排", 10f, ui.muted, false);
+        sub.setPadding(0, ui.dp(2), 0, 0);
+        titleCol.addView(sub);
+        header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        page.addView(header, ui.lpMatchWrap(0, 10));
+
+        LinearLayout ruleBar = new LinearLayout(this);
+        ruleBar.setOrientation(LinearLayout.HORIZONTAL);
+        View ruleA = new View(this);
+        ruleA.setBackgroundColor(ui.accent);
+        ruleBar.addView(ruleA, new LinearLayout.LayoutParams(ui.dp(56), ui.dp(2)));
+        View ruleB = new View(this);
+        ruleB.setBackgroundColor(ui.border);
+        LinearLayout.LayoutParams rblp = new LinearLayout.LayoutParams(0, Math.max(1, ui.dp(1)), 1f);
+        rblp.gravity = Gravity.BOTTOM;
+        ruleBar.addView(ruleB, rblp);
+        page.addView(ruleBar, ui.lpMatchWrap(0, 10));
+
+        LinearLayout statusCard = ui.card(ui.accent);
+        statusCard.setPadding(ui.dp(14), ui.dp(12), ui.dp(12), ui.dp(12));
+        statusCard.addView(ui.mono("STATUS // QSB HOST LINK", 9.5f, ui.accent, true));
+        mStatusBody = ui.text("正在连接全局搜索进程（com.android.quicksearchbox）…", 12.5f, ui.text, false);
         mStatusBody.setLineSpacing(ui.dp(2), 1f);
+        mStatusBody.setPadding(0, ui.dp(4), 0, 0);
         statusCard.addView(mStatusBody, ui.lpMatchWrap(0, 8));
 
-        mGrantBtn = ui.primaryButton("前往授予「使用情况访问权限」");
+        mGrantBtn = ui.primaryButton("GRANT USAGE ACCESS // 授予使用情况权限");
         mGrantBtn.setOnClickListener(v -> openUsageAccessSettings());
         mGrantBtn.setVisibility(UsageStatsProvider.hasUsageStatsPermission(this) ? View.GONE : View.VISIBLE);
         statusCard.addView(mGrantBtn, ui.lpMatchWrap(0, 8));
 
         TextView guide = ui.text(
-                "3 步上手：1. Vector 勾选作用域「搜索」  2. 点上方按钮授予本应用使用情况访问权限  3. 点「重启作用域应用」生效",
+                "3 步上手：1. Vector 勾选作用域「搜索」  2. 点上方按钮授予本应用使用情况访问权限  3. 点「REBOOT」生效",
                 11, ui.muted, false);
         guide.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
-        guide.setBackground(ui.rounded(ui.surface, 0, 10));
+        guide.setBackground(ui.chamfer(ui.surface, ui.border, 4));
         statusCard.addView(guide, ui.lpMatchWrap(0, 8));
 
-        TextView restartBtn = ui.secondaryButton("重启作用域应用（全局搜索）");
-        restartBtn.setOnClickListener(v -> HyperUi.restartScopedApps(this, restartBtn, this::persistLocalConfig, () -> {
+        TextView restartBtn = ui.secondaryButton("REBOOT // 重启全局搜索");
+        restartBtn.setOnClickListener(v -> EvaUi.restartScopedApps(this, restartBtn, this::persistLocalConfig, () -> {
             if (mStatusBadge != null) {
                 mStatusBadge.postDelayed(() -> sendQsbAction(MainHook.ACTION_QUERY_STATE), 900L);
             }
@@ -175,7 +211,7 @@ public class ConfigActivity extends Activity {
         statusCard.addView(restartBtn);
         page.addView(statusCard);
 
-        page.addView(ui.sectionHeader("Google 网页搜索与联想拦截"));
+        page.addView(ui.sectionHeader("Google 网页搜索与联想拦截", "WEB.SEARCH"));
         LinearLayout googleCard = ui.card();
         mSwGoogleEngine = new Switch(this);
         mSwGoogleEngine.setChecked(true);
@@ -186,51 +222,51 @@ public class ConfigActivity extends Activity {
 
         mSwGoogleBrowser = new Switch(this);
         mSwGoogleBrowser.setChecked(true);
-        googleCard.addView(ui.switchRow("↗", 0xFF34C759,
+        googleCard.addView(ui.switchRow("BRW", 0xFF34C759,
                 "用系统默认浏览器打开搜索结果",
                 "兼容新版全局搜索，拒绝强制跳内置浏览器", mSwGoogleBrowser));
         googleCard.addView(ui.divider());
 
         mSwBlockH5Suggest = new Switch(this);
         mSwBlockH5Suggest.setChecked(true);
-        googleCard.addView(ui.switchRow("⊘", 0xFFFF9500,
+        googleCard.addView(ui.switchRow("BLK", 0xFFFF9500,
                 "本地屏蔽 H5 云端热词联想",
                 "拦截 /searchapi/gsSugword，不上传搜索词", mSwBlockH5Suggest));
         page.addView(googleCard);
 
-        page.addView(ui.sectionHeader("本地 Spotlight 推荐与搜索排序"));
+        page.addView(ui.sectionHeader("本地 Spotlight 推荐与搜索排序", "RANKING"));
         LinearLayout smartCard = ui.card();
         mSwRec = new Switch(this);
         mSwRec.setChecked(true);
-        smartCard.addView(ui.switchRow("★", 0xFF5856D6,
+        smartCard.addView(ui.switchRow("REC", 0xFF5856D6,
                 "本地多维智能推荐",
                 "按近 14 天频次、时段与 Wi-Fi 场景替代云端推荐", mSwRec));
         smartCard.addView(ui.divider());
 
         mSwAds = new Switch(this);
         mSwAds.setChecked(true);
-        smartCard.addView(ui.switchRow("✕", ui.red,
+        smartCard.addView(ui.switchRow("AD", ui.red,
                 "干掉推荐栏广告与小游戏",
                 "拦截云端下载推广位和内置小游戏插槽", mSwAds));
         smartCard.addView(ui.divider());
 
         mSwRank = new Switch(this);
         mSwRank.setChecked(true);
-        smartCard.addView(ui.switchRow("↑", 0xFF06B6D4,
+        smartCard.addView(ui.switchRow("TOP", 0xFF06B6D4,
                 "搜索结果严格前缀优先",
                 "6 级硬分层（清零云端热度）：如搜 in 时 Ingress 永远排在 Gemini 前", mSwRank));
         smartCard.addView(ui.divider());
 
         mSwNotify = new Switch(this);
         mSwNotify.setChecked(true);
-        smartCard.addView(ui.switchRow("🔕", 0xFF8E8E93,
+        smartCard.addView(ui.switchRow("NTF", 0xFF8E8E93,
                 "关闭未读通知强行置顶",
                 "防止偶发通知把高频常用 App 顶出前排", mSwNotify));
         page.addView(smartCard);
 
-        page.addView(ui.sectionHeader("推荐权重与黑名单"));
+        page.addView(ui.sectionHeader("推荐权重与黑名单", "WEIGHTS"));
         LinearLayout tuneCard = ui.card();
-        tuneCard.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
+        tuneCard.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
         LinearLayout wRow = new LinearLayout(this);
         wRow.setOrientation(LinearLayout.HORIZONTAL);
         mEtRecency = addWeightCol(wRow, "最近", "35", true);
@@ -239,65 +275,65 @@ public class ConfigActivity extends Activity {
         mEtLoc = addWeightCol(wRow, "位置", "20", false);
         tuneCard.addView(wRow, ui.lpMatchWrap(0, 12));
 
-        tuneCard.addView(ui.text("推荐栏黑名单包名（逗号或换行分隔）", 12, ui.muted, false), ui.lpMatchWrap(0, 6));
+        tuneCard.addView(ui.mono("BLACKLIST // 推荐栏黑名单包名（逗号或换行分隔）", 10.5f, ui.muted, false), ui.lpMatchWrap(0, 6));
         mEtBlacklist = new EditText(this);
-        mEtBlacklist.setHint("例如：com.example.rareapp");
+        mEtBlacklist.setHint("> com.example.rareapp");
         mEtBlacklist.setHintTextColor(ui.muted);
         mEtBlacklist.setTextColor(ui.text);
-        mEtBlacklist.setTextSize(13);
+        mEtBlacklist.setTextSize(12.5f);
+        mEtBlacklist.setTypeface(Typeface.MONOSPACE);
         mEtBlacklist.setMinLines(2);
         mEtBlacklist.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
-        mEtBlacklist.setBackground(ui.rounded(ui.surface, 0, 12));
+        mEtBlacklist.setBackground(ui.chamfer(ui.surface, ui.border, 4));
         tuneCard.addView(mEtBlacklist, ui.lpMatchWrap(0, 14));
 
-        TextView saveBtn = ui.primaryButton("保存并同步到全局搜索");
+        TextView saveBtn = ui.primaryButton("COMMIT // 保存并同步到全局搜索");
         saveBtn.setOnClickListener(v -> saveConfig());
         tuneCard.addView(saveBtn, ui.lpMatchWrap(0, 8));
 
         LinearLayout opRow = new LinearLayout(this);
         opRow.setOrientation(LinearLayout.HORIZONTAL);
-        TextView syncBtn = ui.secondaryButton("立即重算推荐");
+        TextView syncBtn = ui.secondaryButton("RECALC // 重算推荐");
         syncBtn.setOnClickListener(v -> {
             sendQsbAction(MainHook.ACTION_FORCE_SYNC);
             Toast.makeText(this, "已触发重新同步与打分", Toast.LENGTH_SHORT).show();
         });
-        LinearLayout.LayoutParams op1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        op1.rightMargin = ui.dp(8);
+        LinearLayout.LayoutParams op1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        op1.rightMargin = ui.dp(6);
         opRow.addView(syncBtn, op1);
 
-        TextView clearBtn = ui.secondaryButton("清空样本重新学习");
+        TextView clearBtn = ui.secondaryButton("PURGE // 清空样本");
         clearBtn.setOnClickListener(v -> {
             sendQsbAction(MainHook.ACTION_CLEAR_DATA);
             Toast.makeText(this, "已清空历史样本，将从当前时刻起重新学习", Toast.LENGTH_SHORT).show();
         });
-        LinearLayout.LayoutParams op2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        op2.leftMargin = ui.dp(8);
+        LinearLayout.LayoutParams op2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        op2.leftMargin = ui.dp(6);
         opRow.addView(clearBtn, op2);
         tuneCard.addView(opRow);
         page.addView(tuneCard);
 
-        page.addView(ui.sectionHeader("实时诊断（Top-12 推荐与重排轨迹）"));
+        page.addView(ui.sectionHeader("实时诊断", "TELEMETRY"));
         LinearLayout diagCard = ui.card();
-        diagCard.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
-        diagCard.addView(ui.text("当前 Top-12 推荐打分", 13, ui.text, true), ui.lpMatchWrap(0, 6));
-        mRecPreview = ui.text("(等待读取…)", 11, ui.text, false);
-        mRecPreview.setTypeface(Typeface.MONOSPACE);
-        mRecPreview.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
-        mRecPreview.setBackground(ui.rounded(ui.surface, 0, 12));
+        diagCard.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
+        diagCard.addView(ui.mono("TOP-12 // 推荐打分", 10.5f, ui.accent, true), ui.lpMatchWrap(0, 6));
+        mRecPreview = ui.mono("// 等待读取…", 10.5f, ui.text, false);
+        mRecPreview.setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10));
+        mRecPreview.setBackground(ui.chamfer(ui.surface, ui.border, 4));
         diagCard.addView(mRecPreview, ui.lpMatchWrap(0, 12));
 
-        diagCard.addView(ui.text("最近本地搜索重排记录", 13, ui.text, true), ui.lpMatchWrap(0, 6));
-        mTraceView = ui.text("(暂无搜索记录)", 11, ui.text, false);
-        mTraceView.setTypeface(Typeface.MONOSPACE);
-        mTraceView.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
-        mTraceView.setBackground(ui.rounded(ui.surface, 0, 12));
+        diagCard.addView(ui.mono("TRACE // 最近本地搜索重排记录", 10.5f, ui.accent, true), ui.lpMatchWrap(0, 6));
+        mTraceView = ui.mono("// 暂无搜索记录", 10.5f, ui.muted, false);
+        mTraceView.setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10));
+        mTraceView.setBackground(ui.chamfer(ui.surface, ui.border, 4));
         diagCard.addView(mTraceView);
         page.addView(diagCard);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(ui.bg);
         scroll.addView(page);
-        setContentView(scroll);
+        outer.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        setContentView(outer);
     }
 
     private EditText addWeightCol(LinearLayout row, String label, String def, boolean gap) {
@@ -371,9 +407,9 @@ public class ConfigActivity extends Activity {
         String curSlot = i.getStringExtra("cur_time_slot");
 
         boolean ready = usageOk || (selfGranted && totalEvents > 0);
-        mStatusBadge.setText(ready ? "运行中" : "缺权限");
-        mStatusBadge.setTextColor(Color.WHITE);
-        mStatusBadge.setBackground(ui.rounded(ready ? ui.green : ui.amber, 0, 999));
+        mStatusBadge.setText(ready ? "● ONLINE" : "! PERM");
+        mStatusBadge.setTextColor(ready ? ui.green : ui.red);
+        mStatusBadge.setBackground(ui.chamfer(ready ? ui.greenSoft : ui.redSoft, ready ? ui.green : ui.red, 4));
         mGrantBtn.setVisibility(selfGranted ? View.GONE : View.VISIBLE);
 
         mStatusBody.setText("使用统计权限：" + (ready ? "已就绪" : (selfGranted ? "本应用已授权，点击下方「立即重算推荐」或重开搜索生效" : "未授权（点下方按钮为「全局搜索增强」打开使用情况访问权限）"))
