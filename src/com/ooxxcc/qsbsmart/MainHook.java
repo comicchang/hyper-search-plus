@@ -149,15 +149,15 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     static boolean isGoogleEngineEnabled() {
-        return sAppCtx == null || getPrefs().getBoolean(KEY_ENABLE_GOOGLE_ENGINE, true);
+        return sAppCtx != null && getPrefs().getBoolean(KEY_ENABLE_GOOGLE_ENGINE, true);
     }
 
     static boolean isGoogleBrowserEnabled() {
-        return sAppCtx == null || getPrefs().getBoolean(KEY_ENABLE_GOOGLE_BROWSER, true);
+        return sAppCtx != null && getPrefs().getBoolean(KEY_ENABLE_GOOGLE_BROWSER, true);
     }
 
     static boolean isBlockH5SuggestEnabled() {
-        return sAppCtx == null || getPrefs().getBoolean(KEY_BLOCK_H5_SUGGEST, true);
+        return sAppCtx != null && getPrefs().getBoolean(KEY_BLOCK_H5_SUGGEST, true);
     }
 
     private void hookApplication(final ClassLoader cl) {

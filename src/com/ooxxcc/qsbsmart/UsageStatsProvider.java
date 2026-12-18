@@ -66,17 +66,21 @@ public class UsageStatsProvider extends ContentProvider {
     private boolean isCallerAllowed(Context ctx) {
         int callingUid = Binder.getCallingUid();
         if (callingUid == Process.myUid()) return true;
-        if (ctx != null) {
-            try {
-                ApplicationInfo ai = ctx.getPackageManager().getApplicationInfo(MainHook.PKG_QSB, 0);
-                if (ai != null && ai.uid == callingUid) {
-                    return true;
+        if (ctx == null) return false;
+        try {
+            String[] pkgs = ctx.getPackageManager().getPackagesForUid(callingUid);
+            if (pkgs != null) {
+                for (String p : pkgs) {
+                    if (MainHook.PKG_QSB.equals(p)) {
+                        return true;
+                    }
                 }
-            } catch (Throwable ignored) {
             }
+            ApplicationInfo ai = ctx.getPackageManager().getApplicationInfo(MainHook.PKG_QSB, 0);
+            return ai != null && ai.uid == callingUid;
+        } catch (Throwable ignored) {
+            return false;
         }
-        String caller = getCallingPackage();
-        return MainHook.PKG_QSB.equals(caller) || MainHook.PKG_SELF.equals(caller);
     }
 
     @Override

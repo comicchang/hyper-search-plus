@@ -261,7 +261,8 @@ public final class ContextCollector {
                     initStatsFromDb();
                 }
                 Log.i(TAG, "synced " + batch.size() + " launch events (" + (providerOk ? "provider" : "direct")
-                        + "), total=" + mTotalEvents + " locTagged=" + mLocTaggedEvents + " curLoc=" + mLastKnownLocKey);
+                        + "), total=" + mTotalEvents + " locTagged=" + mLocTaggedEvents
+                        + " hasLoc=" + (!TextUtils.isEmpty(mLastKnownLocKey)));
             } catch (Throwable t) {
                 Log.e(TAG, "syncIfNeeded db error", t);
             }

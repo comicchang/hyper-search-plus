@@ -192,19 +192,10 @@ final class GoogleSearchHook {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (!MainHook.isGoogleEngineEnabled()) return;
-                    try {
-                        String cached = (String) XposedHelpers.getObjectField(param.thisObject, "c");
-                        if (GOOGLE_ENGINE_NAME.equals(cached)) {
-                            param.setResult(GOOGLE_ENGINE_NAME);
-                            return;
-                        }
-                        forcePrefsToGoogle(param.thisObject);
-                        XposedHelpers.setObjectField(param.thisObject, "c", GOOGLE_ENGINE_NAME);
-                        param.setResult(GOOGLE_ENGINE_NAME);
-                        sAutoSelectCount.incrementAndGet();
-                    } catch (Throwable t) {
-                        log("prefs read fallback", t);
-                    }
+                    // 仅在内存返回覆盖为 Google，不持久覆写宿主 SharedPreferences 或缓存字段 c，
+                    // 确保关闭开关后立即恢复宿主原有默认引擎。
+                    param.setResult(GOOGLE_ENGINE_NAME);
+                    sAutoSelectCount.incrementAndGet();
                 }
             });
             log("hooked searchengine.f.d()");
